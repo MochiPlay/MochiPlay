@@ -40,6 +40,17 @@ internal class Timeline(document: LyricsDocument, initial: LyricsPlayback) {
         if (document.isSynced) update(initial)
     }
 
+    /** Plain lines and gaps need no frames until the next cue. */
+    fun untilFrameMs(): Long {
+        val now = time.longValue
+        if (now >= duration) return Long.MAX_VALUE
+        for (i in focus.singing) {
+            val line = rows[i].line
+            if (line == null || line.words.isNotEmpty()) return 0L
+        }
+        return minOf(nextChange, duration) - now
+    }
+
     fun update(sample: LyricsPlayback) {
         val now = sample.positionAt().coerceAtMost(duration)
         val last = time.longValue

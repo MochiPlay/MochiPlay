@@ -1,8 +1,9 @@
 package dev.mochiplay.lyrics
 
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -11,6 +12,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -34,10 +36,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlurEffect
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -54,12 +55,14 @@ import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import dev.mochiplay.lyrics.resources.Res
 import dev.mochiplay.lyrics.resources.instrumental_break
 import dev.mochiplay.lyrics.resources.play_from_line
@@ -69,6 +72,12 @@ import kotlinx.coroutines.flow.collectLatest
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.abs
 import kotlin.math.sin
+
+// Official Apple Music 7.1.0 Android animation curves:
+// `Lkka.i0` = PathInterpolator(0.25f, 0.1f, 0.25f, 1.0f) — smooth scroll & transition settle
+// `PlayerLyricsViewFragment.i1` = PathInterpolator(0.75f, 0.0f, 0.25f, 1.0f) — highlight focus emphasis
+private val AppleScrollEasing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1.0f)
+private val AppleFocusEasing = CubicBezierEasing(0.75f, 0.0f, 0.25f, 1.0f)
 
 /**
  * Transparent, virtualized lyrics viewport. Provide a bounded height and remember the parsed
@@ -99,6 +108,9 @@ fun LyricsView(
         if (!visible || !document.isSynced) return@LaunchedEffect
         timeline.update(playback)
         while (playback.advancing) {
+            val wait = timeline.untilFrameMs()
+            if (wait == Long.MAX_VALUE) break
+            if (wait > 0) delay((wait / playback.speed).toLong())
             // Some hosts use a different time origin for their Compose frame clock.
             withFrameNanos { timeline.update(playback) }
         }
@@ -114,18 +126,24 @@ fun LyricsView(
         }
     }
     val focus = timeline.focus
+    val hasDuet = remember(document) { document.lines.any { it.side == LyricsSide.Right } }
     LaunchedEffect(focus.anchor, browsing, style.reduceMotion) {
         if (browsing || !document.isSynced) return@LaunchedEffect
         val anchor = focus.anchor
         val target = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == anchor }
         if (style.reduceMotion || target == null) list.scrollToItem(anchor)
-        else if (target.offset != 0) list.animateScrollBy(target.offset.toFloat(), spring(.93f, 155f))
+        else if (target.offset != 0) {
+            list.animateScrollBy(
+                target.offset.toFloat(),
+                tween(durationMillis = 520, easing = AppleScrollEasing),
+            )
+        }
     }
     BoxWithConstraints(
         modifier.fillMaxSize().onGloballyPositioned { visible = !it.boundsInWindow().isEmpty },
     ) {
-        val top = if (document.isSynced) maxHeight * .14f else 14.dp
-        val bottom = if (document.isSynced) (maxHeight - top - 48.dp).coerceAtLeast(16.dp) else 24.dp
+        val top = if (document.isSynced) maxHeight * .16f else 16.dp
+        val bottom = if (document.isSynced) (maxHeight - top - 56.dp).coerceAtLeast(20.dp) else 28.dp
         LazyColumn(
             modifier = Modifier.fillMaxSize().nestedScroll(scrolling),
             state = list,
@@ -141,6 +159,7 @@ fun LyricsView(
                         time = timeline.time,
                         active = active,
                         distance = abs(focus.anchor - index),
+                        hasDuet = hasDuet,
                         browsing = browsing || !document.isSynced,
                         style = style,
                         onSeek = onSeek?.let { seek -> { ms -> browsing = false; seek(ms) } },
@@ -158,6 +177,7 @@ private fun LyricRow(
     time: LongState,
     active: Boolean,
     distance: Int,
+    hasDuet: Boolean,
     browsing: Boolean,
     style: LyricsStyle,
     onSeek: ((Long) -> Unit)?,
@@ -169,80 +189,100 @@ private fun LyricRow(
     val reading = browsing || hovered || pressed || line.startMs == null
     val intensity = when {
         active || hovered || line.startMs == null -> 1f
-        reading || style.highContrast -> .78f
-        distance == 0 -> .60f
-        distance == 1 -> .47f
-        distance == 2 -> .34f
-        else -> .24f
+        reading || style.highContrast -> 0.80f
+        // Match the unlit mask before the first word so focus never dims an incoming line.
+        line.words.isNotEmpty() -> 0.18f
+        distance == 0 -> 0.62f
+        distance == 1 -> 0.44f
+        distance == 2 -> 0.30f
+        else -> 0.22f
     }
     val opacity by animateFloatAsState(
-        intensity,
-        if (style.reduceMotion) snap() else spring(.95f, 245f),
+        targetValue = intensity,
+        // The syllable mask already fades each word; a second entrance fade hides the first beat.
+        animationSpec = if (style.reduceMotion || (active && line.words.isNotEmpty())) snap()
+            else tween(durationMillis = 500, easing = AppleFocusEasing),
     )
     val right = line.side == LyricsSide.Right
     val backing = line.voice == LyricsVoice.Background
+    // Apple Music 7.1.0: `lyrics_line_scale_highlight = 1.0`, `lyrics_line_scale_normal = 0.98`
     val scale by animateFloatAsState(
-        when {
+        targetValue = when {
             style.reduceMotion -> 1f
-            pressed -> .93f
+            pressed -> 0.95f
             active || reading -> 1f
-            else -> .955f
+            else -> 0.98f
         },
-        spring(.85f, 240f),
+        animationSpec = if (style.reduceMotion) snap() else tween(durationMillis = 500, easing = AppleFocusEasing),
     )
-    val baseSize = style.fontSize * (if (backing) .74f else 1f)
+    val secondarySize = (style.fontSize.value * (22f / 34f)).coerceAtLeast(14f).sp
+    val baseSize = if (backing) secondarySize else style.fontSize
     val mainStyle = TextStyle(
         color = style.color,
         fontSize = baseSize,
+        fontFamily = style.fontFamily ?: FontFamily.SansSerif,
         localeList = remember(line) { line.language?.let(::LocaleList) },
-        lineHeight = 1.21.em,
-        letterSpacing = (-.018).em,
-        fontWeight = if (backing) FontWeight.SemiBold else FontWeight.Bold,
+        lineHeight = 1.18.em,
+        letterSpacing = (-0.015).em,
+        fontWeight = FontWeight.Bold,
         textAlign = if (right) TextAlign.Right else TextAlign.Left,
         textDirection = TextDirection.Content,
     )
     val actions = lineActions(line, interaction, onSeek, onLongPress)
-    Column(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .semantics(mergeDescendants = true) { if (line.startMs != null) selected = active }
+    // Apple Music 7.1.0: `lyrics_karaoke_duet_line_width_percent = 0.85`
+    val widthFraction = if (hasDuet) 0.85f else 1f
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
             .then(actions)
-            .graphicsLayer {
-                alpha = opacity
-                scaleX = scale
-                scaleY = scale
-                transformOrigin = TransformOrigin(if (right) 1f else 0f, .5f)
-                val blur = if (style.reduceMotion || style.highContrast || reading) 0f
-                    else ((.62f - opacity) * 5f).coerceIn(0f, 1.9f).dp.toPx()
-                renderEffect = if (blur > .15f) BlurEffect(blur, blur, TileMode.Decal) else null
-            }
-            .padding(vertical = if (backing) 5.dp else 10.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+            .padding(
+                top = if (backing) 14.dp else 10.dp,
+                bottom = 14.dp,
+            ),
+        contentAlignment = if (right) Alignment.CenterEnd else Alignment.CenterStart,
     ) {
-        SingingText(line, time, active, mainStyle, style)
-        if (style.showRomanization && line.romanization != null) {
-            BasicText(
-                line.romanization,
-                Modifier.fillMaxWidth(),
-                style = mainStyle.copy(
-                    fontSize = baseSize * .57f,
-                    localeList = remember(line) { line.romanizationLanguage?.let(::LocaleList) },
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.em,
-                    color = style.color.copy(alpha = style.color.alpha * if (style.highContrast) 1f else .77f),
-                ),
-            )
-        }
-        if (style.showTranslation && line.translation != null) {
-            BasicText(
-                line.translation,
-                Modifier.fillMaxWidth(),
-                style = mainStyle.copy(
-                    fontSize = baseSize * .66f,
-                    localeList = remember(line) { line.translationLanguage?.let(::LocaleList) },
-                    fontWeight = FontWeight.SemiBold,
-                    color = style.color.copy(alpha = style.color.alpha * if (style.highContrast) 1f else .83f),
-                ),
-            )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(widthFraction)
+                .heightIn(min = 44.dp)
+                .semantics(mergeDescendants = true) { if (line.startMs != null) selected = active }
+                .graphicsLayer {
+                    alpha = opacity
+                    scaleX = scale
+                    scaleY = scale
+                    transformOrigin = TransformOrigin(if (right) 1f else 0f, 0.5f)
+                    // Intentionally NO TileMode.Decal BlurEffect here: Android HW renderEffect blurs
+                    // leave ghosting/clipping seams at item bounds during scroll.
+                },
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            SingingText(line, time, active, mainStyle, style)
+            if (style.showRomanization && line.romanization != null) {
+                BasicText(
+                    line.romanization,
+                    Modifier.fillMaxWidth(),
+                    style = mainStyle.copy(
+                        fontSize = secondarySize,
+                        localeList = remember(line) { line.romanizationLanguage?.let(::LocaleList) },
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.em,
+                        color = style.color.copy(alpha = style.color.alpha * if (style.highContrast) 1f else 0.72f),
+                    ),
+                )
+            }
+            if (style.showTranslation && line.translation != null) {
+                BasicText(
+                    line.translation,
+                    Modifier.fillMaxWidth(),
+                    style = mainStyle.copy(
+                        fontSize = secondarySize,
+                        localeList = remember(line) { line.translationLanguage?.let(::LocaleList) },
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.01).em,
+                        color = style.color.copy(alpha = style.color.alpha * if (style.highContrast) 1f else 0.80f),
+                    ),
+                )
+            }
         }
     }
 }
@@ -288,16 +328,18 @@ private fun lineActions(
 @Composable
 private fun Interlude(row: Timeline.Row, time: LongState, active: Boolean, style: LyricsStyle) {
     val label = stringResource(Res.string.instrumental_break)
-    Canvas(Modifier.fillMaxWidth().height(48.dp).semantics { contentDescription = label }) {
-        val progress = if (active) (time.longValue - row.start).toFloat() / (row.end - row.start) else 0f
+    // Official Apple Music 7.1.0: `lyrics_instrumental_dot_size = 10dp`, `margin_horiz = 6dp`
+    Canvas(Modifier.fillMaxWidth().height(52.dp).semantics { contentDescription = label }) {
+        val span = (row.end - row.start).coerceAtLeast(1L)
+        val progress = if (active) ((time.longValue - row.start).toFloat() / span).coerceIn(0f, 1f) else 0f
         repeat(3) { index ->
-            val pulse = if (style.reduceMotion || !active) 0f else sin((progress * 8f - index * .45f) * 3.14159f)
+            val pulse = if (style.reduceMotion || !active) 0f else sin((progress * 6f - index * 0.45f) * 3.14159f)
             val fill = (progress * 3f - index).coerceIn(0f, 1f)
             drawCircle(
                 style.color,
-                radius = (4f + pulse * .75f).dp.toPx(),
-                center = Offset((6 + 15 * index).dp.toPx(), size.height / 2),
-                alpha = if (active) .4f + .6f * fill else .25f,
+                radius = (5f + pulse * 1.0f).dp.toPx(),
+                center = Offset((6 + 18 * index).dp.toPx(), size.height / 2),
+                alpha = if (active) 0.36f + 0.64f * fill else 0.25f,
             )
         }
     }

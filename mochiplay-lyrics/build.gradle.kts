@@ -26,6 +26,10 @@ kotlin {
         // Both targets have java.text and SAX. Keep the platform bridge out of commonMain.
         androidMain { kotlin.srcDir("src/jvmSharedMain/kotlin") }
         named("desktopMain") { kotlin.srcDir("src/jvmSharedMain/kotlin") }
+        named("desktopTest").dependencies {
+            implementation(kotlin("test"))
+            implementation(compose.desktop.currentOs)
+        }
     }
 }
 

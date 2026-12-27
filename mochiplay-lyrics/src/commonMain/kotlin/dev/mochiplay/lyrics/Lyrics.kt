@@ -2,6 +2,7 @@ package dev.mochiplay.lyrics
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 
@@ -78,7 +79,9 @@ data class LyricsPlayback(
 data class LyricsStyle(
     val showTranslation: Boolean = true,
     val showRomanization: Boolean = false,
-    val fontSize: TextUnit = 30.sp,
+    // Apple Music 7.1.0 `lyrics_line_text_size = 34sp`
+    val fontSize: TextUnit = 34.sp,
+    val fontFamily: FontFamily? = null,
     val color: Color = Color.White,
     val reduceMotion: Boolean = false,
     val highContrast: Boolean = false,

@@ -13,6 +13,7 @@ internal data class Cue(
     val translationLanguage: String? = null,
     val romanization: String? = null,
     val romanizationLanguage: String? = null,
+    val itunesKey: String? = null,
 )
 
 internal data class TimedSpan(val start: Int, val end: Int, val startMs: Long, val endMs: Long?)
