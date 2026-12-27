@@ -1,0 +1,20 @@
+<resources>
+    <string name="android_storage_removable">可移除存储</string>
+    <string name="android_storage_device">设备存储</string>
+    <string name="android_storage_numbered">%1$s %2$s</string>
+    <string name="android_download_restricted">系统限制了后台下载，请打开 MochiPlay 后继续。</string>
+    <string name="android_download_channel">音乐下载</string>
+    <string name="android_downloading">正在下载音乐</string>
+    <string name="android_pause_downloads">全部暂停</string>
+    <string name="android_no_picker">此设备上没有可用的文件选择器。</string>
+    <string name="android_no_media">未找到可读取的音频或视频，请检查文件和访问权限。</string>
+    <string name="android_invalid_link">无法打开此链接。</string>
+    <string name="android_no_handler">没有可处理此操作的应用。</string>
+    <string name="android_output_unavailable">此设备暂时无法切换音频输出。</string>
+    <string name="android_provider_player_required">此内容需要使用来源专用播放器。</string>
+    <string name="android_open_to_play">请打开 MochiPlay 后重新播放。</string>
+    <string name="android_file_missing">找不到音乐文件，请重新导入。</string>
+    <string name="android_access_expired">文件访问权限已失效，请重新选择文件以授权。</string>
+    <string name="android_unsupported_format">此设备不支持该媒体格式。</string>
+    <string name="android_playback_failed">无法播放此内容（错误代码：%1$s）。</string>
+</resources>

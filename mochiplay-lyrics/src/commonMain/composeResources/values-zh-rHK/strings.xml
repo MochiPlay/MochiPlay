@@ -1,0 +1,5 @@
+<resources>
+    <string name="play_from_line">由這句開始播放</string>
+    <string name="select_lyrics">選取歌詞</string>
+    <string name="instrumental_break">間奏</string>
+</resources>

@@ -1,0 +1,28 @@
+<resources>
+    <string name="local_name">本機音樂</string>
+    <string name="local_operator">MochiPlay</string>
+    <string name="local_terms_summary">MochiPlay 只會在這部裝置上為你選取的音樂、影片、歌詞和封面建立索引，不會上傳媒體或刪除原始檔案。</string>
+    <string name="local_terms_title">本機音樂使用說明（%1$s · %2$s）</string>
+    <string name="local_terms_access">匯入檔案或資料夾時，MochiPlay 會讀取你選取的媒體、標籤、封面和同名歌詞檔，供你搜尋和播放。裝置可能會保留讀取權限，方便你下次播放。若檔案已移動或授權失效，請重新選取。</string>
+    <string name="local_terms_storage">檔案位置、曲目資訊、歌詞、封面快取、播放列表、偏好設定和播放記錄都儲存在這部裝置上。本機音樂不會上傳或同步這些資料，也不會下載媒體或複製音訊與影片檔案。</string>
+    <string name="local_terms_sharing">請只匯入你有權使用的內容，並且只在取得許可的情況下分享曲目資訊或歌詞片段。</string>
+    <string name="local_terms_revoke">從資料庫或播放列表移除曲目不會刪除原始檔案。你可以在「設定」→「使用條款」中撤回同意，停止使用本機音樂，並清除索引、播放列表、播放記錄和封面快取。原始檔案仍會保留在原處。</string>
+    <string name="local_unknown_artist">未知的藝人</string>
+    <string name="local_item_one">1 個項目</string>
+    <string name="local_item_count">%1$s 個項目</string>
+    <string name="local_invalid_grant">檔案位置不完整，請重新選取檔案。</string>
+    <string name="local_unsupported_location">請選取本機檔案，或透過系統的檔案選擇器授予取用權限。</string>
+    <string name="local_missing_track">本機音樂中已找不到這首歌，請重新匯入。</string>
+    <string name="local_source_mismatch">此項目來自其他來源。</string>
+    <string name="local_no_lyrics">沒有可用的歌詞</string>
+    <string name="local_plain_lyrics">這首歌只有純文字歌詞，無法同步顯示。</string>
+    <string name="local_original_only">本機音樂只能播放原始檔案。</string>
+    <string name="local_unreadable">原始檔案已移動或無法讀取，請重新匯入。</string>
+    <string name="local_invalid_item">這個檔案不在本機上，請選取本機檔案重新匯入。</string>
+    <string name="local_action_unsupported">本機音樂不支援此操作。</string>
+    <string name="local_pin_limit">已達釘選上限，請先取消釘選其他項目。</string>
+    <string name="local_folder_failed">無法建立本機資料庫的資料夾，請檢查檔案權限。</string>
+    <string name="local_read_failed">無法開啟本機資料庫，請檢查檔案權限後再試一次。</string>
+    <string name="local_write_failed">無法儲存變更，請檢查可用的儲存空間和檔案權限後再試一次。</string>
+    <string name="local_clear_failed">無法清除部分索引檔或封面快取，請檢查檔案權限後再試一次。</string>
+</resources>

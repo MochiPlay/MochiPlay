@@ -1,0 +1,22 @@
+<resources>
+    <string name="desktop_app_name">MochiPlay</string>
+    <string name="desktop_music_folder">選擇音樂資料夾</string>
+    <string name="desktop_select_folder">選擇資料夾</string>
+    <string name="desktop_pick_media">選擇音樂或影片</string>
+    <string name="desktop_clipboard_busy">剪貼板正忙，請稍後再試。</string>
+    <string name="desktop_link_error">無法開啟此連結。</string>
+    <string name="desktop_sound_settings">請在系統的聲音設定中選擇輸出裝置。</string>
+    <string name="desktop_source_error">桌面播放器無法開啟此媒體來源。</string>
+    <string name="desktop_file_unavailable">找不到檔案或無法讀取，請重新匯入或下載。</string>
+    <string name="desktop_runtime_missing">無法載入播放元件，請檢查應用程式是否已正確安裝。</string>
+    <string name="desktop_open_failed">無法開啟此檔案，請檢查檔案後再試。</string>
+    <string name="desktop_access_denied">你沒有播放此檔案的權限。</string>
+    <string name="desktop_unsupported_format">目前不支援此媒體格式。</string>
+    <string name="desktop_decode_failed">無法解碼，請檢查檔案是否完整。</string>
+    <string name="desktop_play_failed">播放失敗，請再試。</string>
+    <string name="desktop_default_output">系統預設輸出 · %1$s</string>
+    <string name="window_minimize">最小化</string>
+    <string name="window_maximize">最大化</string>
+    <string name="window_restore">還原</string>
+    <string name="window_close">關閉</string>
+</resources>

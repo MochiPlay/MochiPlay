@@ -1,0 +1,28 @@
+<resources>
+    <string name="local_name">Local Music</string>
+    <string name="local_operator">MochiPlay</string>
+    <string name="local_terms_summary">MochiPlay indexes the music, videos, lyrics, and artwork you select on this device. It never uploads your media or deletes your originals.</string>
+    <string name="local_terms_title">Local Music terms (%1$s · %2$s)</string>
+    <string name="local_terms_access">When you import files or folders, MochiPlay reads the selected media, tags, artwork, and matching lyrics files for search and playback. Your device may keep read access so you can play these files again. If you move a file or access expires, select it again.</string>
+    <string name="local_terms_storage">File locations, track details, lyrics, cached artwork, playlists, preferences, and listening history stay on this device. Local Music does not upload or sync this data, download media, or make copies of your audio or video files.</string>
+    <string name="local_terms_sharing">Only import content you have permission to use. Share track details or lyrics excerpts only if you have the right to do so.</string>
+    <string name="local_terms_revoke">Removing a track from your library or a playlist leaves the original file in place. You can withdraw consent in Settings → Terms of Use to stop using Local Music and clear its index, playlists, listening history, and cached artwork. Your original files will remain untouched.</string>
+    <string name="local_unknown_artist">Unknown Artist</string>
+    <string name="local_item_one">1 item</string>
+    <string name="local_item_count">%1$s items</string>
+    <string name="local_invalid_grant">The file location is incomplete. Select the file again.</string>
+    <string name="local_unsupported_location">Select a local file or grant access through the file picker.</string>
+    <string name="local_missing_track">This track is no longer in Local Music. Import it again.</string>
+    <string name="local_source_mismatch">This item belongs to a different source.</string>
+    <string name="local_no_lyrics">No lyrics available</string>
+    <string name="local_plain_lyrics">This track has lyrics without timing information.</string>
+    <string name="local_original_only">Local Music can only play the original file.</string>
+    <string name="local_unreadable">The original file has moved or cannot be read. Import it again.</string>
+    <string name="local_invalid_item">This file is not on your device. Select a local file and import it again.</string>
+    <string name="local_action_unsupported">This action is unavailable in Local Music.</string>
+    <string name="local_pin_limit">You have reached the pin limit. Unpin an item to add another.</string>
+    <string name="local_folder_failed">Cannot create the folder for your local library. Check file permissions.</string>
+    <string name="local_read_failed">Cannot open your local library. Check file permissions and try again.</string>
+    <string name="local_write_failed">Could not save your changes. Check available storage and file permissions, then try again.</string>
+    <string name="local_clear_failed">Some index files or cached artwork could not be removed. Check file permissions and try again.</string>
+</resources>

@@ -1,0 +1,980 @@
+package dev.mochiplay.app.player
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.mochiplay.i18n.*
+import dev.mochiplay.lyrics.LyricsLine
+import dev.mochiplay.lyrics.LyricsPlayback
+import dev.mochiplay.provider.AudioVariant
+import dev.mochiplay.provider.PlaybackState
+import dev.mochiplay.provider.Track
+import ui.feice.mochi.basic.MochiButtonDefaults
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiIconButton
+import ui.feice.mochi.basic.Text
+import ui.feice.mochi.icons.MochiIconStyle
+import ui.feice.mochi.icons.MochiIonicon
+import ui.feice.mochi.theme.MochiTheme
+
+enum class NowPlayingMode { ARTWORK, LYRICS, QUEUE }
+enum class ArtworkLayout { SQUARE, IMMERSIVE }
+
+@Immutable
+data class NowPlayingUiState(
+    val track: Track,
+    val playback: PlaybackState,
+    val positionMs: Long,
+    val lyricsPlayback: LyricsPlayback,
+    val lyricsState: LyricsUiState = LyricsUiState.Unavailable(),
+    val lyricsOptions: LyricsDisplayOptions = LyricsDisplayOptions(),
+    val vocalControl: VocalControlState? = null,
+    val queue: List<QueueItem> = emptyList(),
+    val autoplayQueue: List<QueueItem> = emptyList(),
+    val history: List<QueueItem> = emptyList(),
+    val queueCapabilities: QueueCapabilities = QueueCapabilities(),
+    val isFavorite: Boolean = false,
+    val artworkLayout: ArtworkLayout = if (!track.artworkVideo.isNullOrBlank()) ArtworkLayout.IMMERSIVE else ArtworkLayout.SQUARE,
+    val activeMode: NowPlayingMode = NowPlayingMode.ARTWORK,
+    val routeLabel: String? = null,
+    val modeHint: String? = null,
+    val canLyrics: Boolean = true,
+    val canQueue: Boolean = true,
+    val canOutput: Boolean = true,
+    val canFavorite: Boolean = true,
+    val canMore: Boolean = true,
+    val canSeek: Boolean = true,
+    val canVolume: Boolean = true,
+    val canPrevious: Boolean = true,
+    val canNext: Boolean = true,
+    val reduceMotion: Boolean = false,
+    val highContrast: Boolean = false,
+    val artworkBitmap: ImageBitmap? = null,
+    val artworkSeedColor: Color? = null,
+    val selectedVariantId: String? = null
+)
+
+@Immutable
+data class NowPlayingActions(
+    val onDismiss: () -> Unit,
+    val onPlayPause: () -> Unit,
+    val onPrevious: () -> Unit,
+    val onNext: () -> Unit,
+    val onSeek: (Long) -> Unit,
+    val onVolumeChange: (Float) -> Unit,
+    val onToggleFavorite: () -> Unit,
+    val onMoreClick: () -> Unit,
+    val onOutputClick: () -> Unit,
+    val onModeChange: (NowPlayingMode) -> Unit,
+    val onToggleArtworkLayout: (() -> Unit)? = null,
+    val onShuffleToggle: () -> Unit = {},
+    val onRepeatCycle: () -> Unit = {},
+    val onAutoplayToggle: () -> Unit = {},
+    val onCrossfadeToggle: () -> Unit = {},
+    val onQueueItemClick: (QueueItem) -> Unit = {},
+    val onQueueMove: (Int, Int) -> Unit = { _, _ -> },
+    val onQueueRemove: (QueueItem) -> Unit = {},
+    val onQueueClear: () -> Unit = {},
+    val onAddToQueue: (() -> Unit)? = null,
+    val onHistoryItemClick: ((QueueItem) -> Unit)? = null,
+    val onLyricsLongPress: ((LyricsLine) -> Unit)? = null,
+    val onToggleTranslation: (() -> Unit)? = null,
+    val onToggleRomanization: (() -> Unit)? = null,
+    val onCycleLyricsFontSize: (() -> Unit)? = null,
+    val onVocalLevelChange: ((Float) -> Unit)? = null,
+    val onSelectVariant: ((AudioVariant) -> Unit)? = null,
+    val onArtistClick: (() -> Unit)? = null,
+    val onQualityClick: (() -> Unit)? = null
+)
+
+/**
+ * Full-screen iOS 27.3.1 Apple Music Now Playing sheet supporting:
+ * - Both SQUARE (spring-scaled cover) and IMMERSIVE (top full-bleed dissolving cover) layouts
+ * - Seamless ARTWORK / LYRICS / QUEUE mode switching with anchored bottom transport controls
+ * - Rubber-band vertical drag-to-dismiss gesture with rounded corners while dragging
+ * - Built-in QualityInfoModalSheet when tapping the inline confirmed-stream badge
+ */
+@Composable
+fun NowPlayingSheet(
+    state: NowPlayingUiState,
+    actions: NowPlayingActions,
+    modifier: Modifier = Modifier,
+    artworkContent: @Composable (Track, Dp, Boolean, Modifier) -> Unit = { t, r, _, m ->
+        DefaultArtworkPlaceholder(t, r, m)
+    }
+) {
+    val palette = rememberPlayerPalette(
+        seedKey = state.track.id,
+        seedColor = state.artworkSeedColor,
+        bitmap = state.artworkBitmap,
+        highContrast = state.highContrast
+    )
+
+    var showQualitySheet by remember { mutableStateOf(false) }
+    val handleQualityClick: () -> Unit = {
+        val cb = actions.onQualityClick
+        if (cb != null) cb() else showQualitySheet = true
+    }
+
+    val density = LocalDensity.current
+    val dismissThresholdPx = with(density) { 140.dp.toPx() }
+    var rawDragY by remember { mutableFloatStateOf(0f) }
+    val dragY by animateFloatAsState(
+        targetValue = rawDragY,
+        animationSpec = if (state.reduceMotion) tween(0) else spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
+    )
+    val sheetCorner by animateDpAsState(
+        targetValue = if (rawDragY > 6f) 28.dp else 0.dp,
+        animationSpec = tween(160)
+    )
+
+    val durationMs = if (state.playback.durationMs > 0L) state.playback.durationMs else state.track.durationMs
+    val isLive = state.track.live
+    val showRepeatBadgeOnToolbar = state.queueCapabilities.repeatMode != RepeatMode.OFF ||
+        state.queueCapabilities.autoplayEnabled
+
+    val latestOnDismiss by rememberUpdatedState(actions.onDismiss)
+    val verticalDismissModifier = Modifier.pointerInput(Unit) {
+        detectVerticalDragGestures(
+            onDragEnd = {
+                if (rawDragY > dismissThresholdPx) {
+                    latestOnDismiss()
+                }
+                rawDragY = 0f
+            },
+            onDragCancel = { rawDragY = 0f },
+            onVerticalDrag = { change, dragAmount ->
+                if (dragAmount > 0f || rawDragY > 0f) {
+                    change.consume()
+                    rawDragY = (rawDragY + dragAmount).coerceAtLeast(0f)
+                }
+            }
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                translationY = dragY
+                val scale = (1f - (dragY / (size.height.coerceAtLeast(1f))) * 0.04f).coerceIn(0.95f, 1f)
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(topStart = sheetCorner, topEnd = sheetCorner))
+    ) {
+        PlayerDynamicBackground(
+            palette = palette,
+            animateOrbs = !state.reduceMotion,
+            highContrast = state.highContrast
+        ) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val wideSplit = maxWidth >= 820.dp && maxWidth > maxHeight
+                if (wideSplit) {
+                    WideNowPlayingContent(
+                        state = state,
+                        actions = actions,
+                        palette = palette,
+                        durationMs = durationMs,
+                        isLive = isLive,
+                        showRepeatBadgeOnToolbar = showRepeatBadgeOnToolbar,
+                        onQualityClick = handleQualityClick,
+                        verticalDismissModifier = verticalDismissModifier,
+                        artworkContent = artworkContent
+                    )
+                } else {
+                    val compactWidth = maxWidth < 360.dp
+                    val compactHeight = maxHeight < 640.dp
+                    val veryCompactHeight = maxHeight < 460.dp
+                    val contentHorizontal = if (compactWidth) 16.dp else 24.dp
+                    val controlHorizontal = if (compactWidth) 20.dp else 28.dp
+                    val isImmersiveArtwork = state.activeMode == NowPlayingMode.ARTWORK &&
+                        state.artworkLayout == ArtworkLayout.IMMERSIVE
+
+                    // Full-bleed edge-to-edge portrait cover backdrop for IMMERSIVE mode (immersive.png)
+                    if (isImmersiveArtwork) {
+                        ImmersiveArtworkBackdrop(
+                            track = state.track,
+                            onClick = actions.onToggleArtworkLayout,
+                            artworkContent = artworkContent,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(verticalDismissModifier)
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                    ) {
+                        // Top drag handle bar (always draggable to dismiss)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(verticalDismissModifier)
+                                .clickable(role = Role.Button, onClick = actions.onDismiss)
+                                .padding(vertical = if (compactHeight) 6.dp else 10.dp)
+                                .semantics { contentDescription = text(Res.string.player_dismiss_hint) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            PlayerGrabHandle(
+                                color = if (isImmersiveArtwork) Color.White.copy(alpha = 0.45f)
+                                else Color.White.copy(alpha = 0.34f)
+                            )
+                        }
+
+                        // Upper dynamic area: Artwork (Square / Immersive) OR Lyrics OR Queue
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            AnimatedContent(
+                                targetState = state.activeMode,
+                                transitionSpec = {
+                                    if (state.reduceMotion) fadeIn(tween(120)) togetherWith fadeOut(tween(100))
+                                    else fadeIn(tween(220)) togetherWith fadeOut(tween(160))
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            ) { mode ->
+                                when (mode) {
+                                    NowPlayingMode.ARTWORK -> {
+                                        if (state.artworkLayout == ArtworkLayout.IMMERSIVE) {
+                                            // Artwork rendered edge-to-edge above; push metadata down to transition zone
+                                            Column(
+                                                modifier = Modifier.fillMaxSize(),
+                                                verticalArrangement = Arrangement.Bottom
+                                            ) {
+                                                Spacer(Modifier.weight(1f))
+                                                NowPlayingMetadataRow(
+                                                    track = state.track,
+                                                    isFavorite = state.isFavorite,
+                                                    palette = palette,
+                                                    canFavorite = state.canFavorite,
+                                                    canMore = state.canMore,
+                                                    reduceMotion = state.reduceMotion,
+                                                    onToggleFavorite = actions.onToggleFavorite,
+                                                    onMoreClick = actions.onMoreClick,
+                                                    onArtistClick = actions.onArtistClick,
+                                                    modifier = Modifier
+                                                        .padding(horizontal = controlHorizontal)
+                                                        .padding(bottom = if (compactHeight) 8.dp else 12.dp)
+                                                )
+                                            }
+                                        } else {
+                                            // SQUARE artwork layout (square.png)
+                                            SquareArtworkStage(
+                                                track = state.track,
+                                                playing = state.playback.playing,
+                                                isFavorite = state.isFavorite,
+                                                palette = palette,
+                                                canFavorite = state.canFavorite,
+                                                canMore = state.canMore,
+                                                reduceMotion = state.reduceMotion,
+                                                horizontalPadding = controlHorizontal,
+                                                compactHeight = compactHeight,
+                                                onToggleFavorite = actions.onToggleFavorite,
+                                                onMoreClick = actions.onMoreClick,
+                                                onArtistClick = actions.onArtistClick,
+                                                onArtworkClick = actions.onToggleArtworkLayout,
+                                                artworkContent = artworkContent,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .then(verticalDismissModifier)
+                                            )
+                                        }
+                                    }
+
+                                    NowPlayingMode.LYRICS -> {
+                                        Column(modifier = Modifier.fillMaxSize()) {
+                                            PlayerCompactHeader(
+                                                track = state.track,
+                                                isFavorite = state.isFavorite,
+                                                palette = palette,
+                                                canFavorite = state.canFavorite,
+                                                canMore = state.canMore,
+                                                onArtworkClick = { actions.onModeChange(NowPlayingMode.ARTWORK) },
+                                                onToggleFavorite = actions.onToggleFavorite,
+                                                onMoreClick = actions.onMoreClick,
+                                                onArtistClick = actions.onArtistClick,
+                                                artworkContent = { t, r, m -> artworkContent(t, r, false, m) },
+                                                modifier = Modifier
+                                                    .padding(horizontal = contentHorizontal)
+                                                    .padding(top = 2.dp, bottom = if (compactHeight) 6.dp else 10.dp)
+                                                    .then(verticalDismissModifier)
+                                            )
+                                            LyricsPanel(
+                                                state = state.lyricsState,
+                                                playback = state.lyricsPlayback,
+                                                palette = palette,
+                                                displayOptions = state.lyricsOptions,
+                                                onSeek = if (state.canSeek && !isLive) actions.onSeek else null,
+                                                onLongPress = actions.onLyricsLongPress,
+                                                onToggleTranslation = actions.onToggleTranslation,
+                                                onToggleRomanization = actions.onToggleRomanization,
+                                                onCycleFontSize = actions.onCycleLyricsFontSize,
+                                                vocalControl = state.vocalControl,
+                                                onVocalLevelChange = actions.onVocalLevelChange,
+                                                reduceMotion = state.reduceMotion,
+                                                highContrast = state.highContrast,
+                                                horizontalPadding = contentHorizontal,
+                                                modifier = Modifier.weight(1f).fillMaxWidth()
+                                            )
+                                        }
+                                    }
+
+                                    NowPlayingMode.QUEUE -> {
+                                        Column(modifier = Modifier.fillMaxSize()) {
+                                            PlayerCompactHeader(
+                                                track = state.track,
+                                                isFavorite = state.isFavorite,
+                                                palette = palette,
+                                                canFavorite = state.canFavorite,
+                                                canMore = state.canMore,
+                                                onArtworkClick = { actions.onModeChange(NowPlayingMode.ARTWORK) },
+                                                onToggleFavorite = actions.onToggleFavorite,
+                                                onMoreClick = actions.onMoreClick,
+                                                onArtistClick = actions.onArtistClick,
+                                                artworkContent = { t, r, m -> artworkContent(t, r, false, m) },
+                                                modifier = Modifier
+                                                    .padding(horizontal = contentHorizontal)
+                                                    .padding(top = 2.dp, bottom = 4.dp)
+                                                    .then(verticalDismissModifier)
+                                            )
+                                            QueuePanel(
+                                                queue = state.queue,
+                                                autoplayQueue = state.autoplayQueue,
+                                                history = state.history,
+                                                capabilities = state.queueCapabilities,
+                                                palette = palette,
+                                                onPlayItem = actions.onQueueItemClick,
+                                                onMove = actions.onQueueMove,
+                                                onRemove = actions.onQueueRemove,
+                                                onClear = actions.onQueueClear,
+                                                onShuffleToggle = actions.onShuffleToggle,
+                                                onRepeatCycle = actions.onRepeatCycle,
+                                                onAutoplayToggle = actions.onAutoplayToggle,
+                                                onCrossfadeToggle = actions.onCrossfadeToggle,
+                                                onAddToQueue = actions.onAddToQueue,
+                                                onHistoryItemClick = actions.onHistoryItemClick,
+                                                reduceMotion = state.reduceMotion,
+                                                horizontalPadding = contentHorizontal,
+                                                artworkContent = { t, r, m -> artworkContent(t, r, false, m) },
+                                                modifier = Modifier.weight(1f).fillMaxWidth()
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Anchored bottom controls (never jump across Artwork / Lyrics / Queue!)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = controlHorizontal)
+                                .padding(bottom = if (compactHeight) 8.dp else 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (compactHeight) 4.dp else 10.dp)
+                        ) {
+                            PlayerProgressSection(
+                                positionMs = state.positionMs,
+                                durationMs = durationMs,
+                                format = state.playback.format,
+                                onSeek = actions.onSeek,
+                                enabled = state.canSeek,
+                                isLive = isLive,
+                                buffering = state.playback.buffering,
+                                reduceMotion = state.reduceMotion,
+                                modeHint = state.modeHint,
+                                palette = palette,
+                                onQualityClick = handleQualityClick,
+                                resetKey = state.track.ref,
+                                compact = compactHeight
+                            )
+
+                            if (!compactHeight) Spacer(Modifier.height(2.dp))
+
+                            PlayerTransportControls(
+                                playing = state.playback.playing,
+                                onPlayPause = actions.onPlayPause,
+                                onPrevious = actions.onPrevious,
+                                onNext = actions.onNext,
+                                canPrevious = state.canPrevious && !isLive,
+                                canNext = state.canNext && !isLive,
+                                iconColor = palette.onBackground,
+                                reduceMotion = state.reduceMotion,
+                                compact = compactHeight
+                            )
+
+                            if (!veryCompactHeight) {
+                                if (!compactHeight) Spacer(Modifier.height(4.dp))
+
+                                PlayerVolumeSlider(
+                                    volume = state.playback.volume,
+                                    onVolumeChange = actions.onVolumeChange,
+                                    enabled = state.canVolume,
+                                    iconColor = palette.onBackgroundSubtle,
+                                    trackColor = palette.controlTrack,
+                                    activeColor = palette.controlActive,
+                                    reduceMotion = state.reduceMotion,
+                                    compact = compactHeight
+                                )
+                            }
+
+                            if (!compactHeight) Spacer(Modifier.height(2.dp))
+
+                            PlayerBottomToolbar(
+                                activeMode = state.activeMode,
+                                palette = palette,
+                                canLyrics = state.canLyrics,
+                                canOutput = state.canOutput,
+                                canQueue = state.canQueue,
+                                showQueueRepeatBadge = showRepeatBadgeOnToolbar,
+                                routeLabel = state.routeLabel,
+                                compact = compactHeight,
+                                onLyricsClick = {
+                                    actions.onModeChange(
+                                        if (state.activeMode == NowPlayingMode.LYRICS) NowPlayingMode.ARTWORK
+                                        else NowPlayingMode.LYRICS
+                                    )
+                                },
+                                onOutputClick = actions.onOutputClick,
+                                onQueueClick = {
+                                    actions.onModeChange(
+                                        if (state.activeMode == NowPlayingMode.QUEUE) NowPlayingMode.ARTWORK
+                                        else NowPlayingMode.QUEUE
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showQualitySheet) {
+        QualityInfoModalSheet(
+            trackTitle = state.track.title,
+            streamFormat = state.playback.format,
+            outputFormat = state.playback.output,
+            routeLabel = state.routeLabel ?: state.playback.route,
+            variants = state.track.variants,
+            containerColor = palette.bottomColor,
+            darkSurface = true,
+            onSelectVariant = actions.onSelectVariant,
+            selectedVariantId = state.selectedVariantId,
+            onDismiss = { showQualitySheet = false }
+        )
+    }
+}
+
+@Composable
+private fun WideNowPlayingContent(
+    state: NowPlayingUiState,
+    actions: NowPlayingActions,
+    palette: PlayerThemePalette,
+    durationMs: Long,
+    isLive: Boolean,
+    showRepeatBadgeOnToolbar: Boolean,
+    onQualityClick: () -> Unit,
+    verticalDismissModifier: Modifier,
+    artworkContent: @Composable (Track, Dp, Boolean, Modifier) -> Unit
+) {
+    val showRightPane = state.activeMode == NowPlayingMode.LYRICS || state.activeMode == NowPlayingMode.QUEUE
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val compactHeight = maxHeight < 640.dp
+        val veryCompactHeight = maxHeight < 460.dp
+        val wideHorizontal = if (maxWidth < 960.dp) 28.dp else 40.dp
+        val paneGap = if (maxWidth < 960.dp) 28.dp else 48.dp
+        val leftContentMax = if (showRightPane) 440.dp else 520.dp
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            // Minimal top close strip on wide desktop fullscreen (Mochi icon + semantics)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(verticalDismissModifier)
+                    .padding(horizontal = 24.dp, vertical = if (compactHeight) 6.dp else 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Start
+            ) {
+                MochiIconButton(
+                    onClick = actions.onDismiss,
+                    size = 40.dp,
+                    style = MochiButtonStyle.Tonal,
+                    colors = MochiButtonDefaults.colors(MochiButtonStyle.Tonal).copy(
+                        container = Color.White.copy(alpha = 0.14f),
+                        content = palette.onBackground
+                    ),
+                    modifier = Modifier.semantics { contentDescription = text(Res.string.player_close_fullscreen) }
+                ) {
+                    MochiIonicon(
+                        name = "chevron-forward",
+                        modifier = Modifier.rotate(90f),
+                        style = MochiIconStyle.Outline,
+                        tint = palette.onBackground,
+                        size = 20.dp
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = wideHorizontal)
+                    .padding(bottom = if (compactHeight) 10.dp else 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(paneGap)
+            ) {
+                // Left column: artwork + metadata + progress + transport + volume + toolbar
+                Column(
+                    modifier = Modifier
+                        .weight(if (showRightPane) 0.44f else 1f)
+                        .fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    val artScale by animateFloatAsState(
+                        targetValue = if (state.playback.playing) 1f else 0.86f,
+                        animationSpec = if (state.reduceMotion) tween(0) else spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessLow)
+                    )
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val side = minOf(maxWidth, maxHeight, leftContentMax)
+                        Box(
+                            modifier = Modifier
+                                .size(side)
+                                .scale(artScale)
+                                .shadow(
+                                    elevation = if (state.playback.playing) 24.dp else 8.dp,
+                                    shape = RoundedCornerShape(14.dp),
+                                    ambientColor = Color.Black.copy(alpha = 0.48f),
+                                    spotColor = Color.Black.copy(alpha = 0.56f)
+                                )
+                                .clip(RoundedCornerShape(14.dp))
+                                .let { m ->
+                                    if (actions.onToggleArtworkLayout != null) m.clickable { actions.onToggleArtworkLayout.invoke() }
+                                    else m
+                                }
+                        ) {
+                            artworkContent(
+                                state.track,
+                                14.dp,
+                                state.artworkLayout == ArtworkLayout.IMMERSIVE,
+                                Modifier.fillMaxSize().aspectRatio(1f)
+                            )
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = leftContentMax)
+                            .fillMaxWidth()
+                            .padding(top = if (compactHeight) 8.dp else 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (compactHeight) 4.dp else 8.dp)
+                    ) {
+                        NowPlayingMetadataRow(
+                            track = state.track,
+                            isFavorite = state.isFavorite,
+                            palette = palette,
+                            canFavorite = state.canFavorite,
+                            canMore = state.canMore,
+                            reduceMotion = state.reduceMotion,
+                            onToggleFavorite = actions.onToggleFavorite,
+                            onMoreClick = actions.onMoreClick,
+                            onArtistClick = actions.onArtistClick
+                        )
+                        PlayerProgressSection(
+                            positionMs = state.positionMs,
+                            durationMs = durationMs,
+                            format = state.playback.format,
+                            onSeek = actions.onSeek,
+                            enabled = state.canSeek,
+                            isLive = isLive,
+                            buffering = state.playback.buffering,
+                            reduceMotion = state.reduceMotion,
+                            modeHint = state.modeHint,
+                            palette = palette,
+                            onQualityClick = onQualityClick,
+                            resetKey = state.track.ref,
+                            compact = compactHeight
+                        )
+                        PlayerTransportControls(
+                            playing = state.playback.playing,
+                            onPlayPause = actions.onPlayPause,
+                            onPrevious = actions.onPrevious,
+                            onNext = actions.onNext,
+                            canPrevious = state.canPrevious && !isLive,
+                            canNext = state.canNext && !isLive,
+                            iconColor = palette.onBackground,
+                            reduceMotion = state.reduceMotion,
+                            compact = compactHeight
+                        )
+                        if (!veryCompactHeight) {
+                            PlayerVolumeSlider(
+                                volume = state.playback.volume,
+                                onVolumeChange = actions.onVolumeChange,
+                                enabled = state.canVolume,
+                                iconColor = palette.onBackgroundSubtle,
+                                trackColor = palette.controlTrack,
+                                activeColor = palette.controlActive,
+                                reduceMotion = state.reduceMotion,
+                                compact = compactHeight
+                            )
+                        }
+                        PlayerBottomToolbar(
+                            activeMode = state.activeMode,
+                            palette = palette,
+                            canLyrics = state.canLyrics,
+                            canOutput = state.canOutput,
+                            canQueue = state.canQueue,
+                            showQueueRepeatBadge = showRepeatBadgeOnToolbar,
+                            routeLabel = state.routeLabel,
+                            compact = compactHeight,
+                            onLyricsClick = {
+                                actions.onModeChange(
+                                    if (state.activeMode == NowPlayingMode.LYRICS) NowPlayingMode.ARTWORK
+                                    else NowPlayingMode.LYRICS
+                                )
+                            },
+                            onOutputClick = actions.onOutputClick,
+                            onQueueClick = {
+                                actions.onModeChange(
+                                    if (state.activeMode == NowPlayingMode.QUEUE) NowPlayingMode.ARTWORK
+                                    else NowPlayingMode.QUEUE
+                                )
+                            }
+                        )
+                    }
+                }
+
+                // Right column: expanded Lyrics or Queue side-by-side on wide screens
+                if (showRightPane) {
+                    AnimatedContent(
+                        targetState = state.activeMode,
+                        transitionSpec = {
+                            if (state.reduceMotion) fadeIn(tween(120)) togetherWith fadeOut(tween(100))
+                            else fadeIn(tween(220)) togetherWith fadeOut(tween(160))
+                        },
+                        modifier = Modifier
+                            .weight(0.56f)
+                            .fillMaxSize()
+                    ) { mode ->
+                        if (mode == NowPlayingMode.LYRICS) {
+                            LyricsPanel(
+                                state = state.lyricsState,
+                                playback = state.lyricsPlayback,
+                                palette = palette,
+                                displayOptions = state.lyricsOptions,
+                                onSeek = if (state.canSeek && !isLive) actions.onSeek else null,
+                                onLongPress = actions.onLyricsLongPress,
+                                onToggleTranslation = actions.onToggleTranslation,
+                                onToggleRomanization = actions.onToggleRomanization,
+                                onCycleFontSize = actions.onCycleLyricsFontSize,
+                                vocalControl = state.vocalControl,
+                                onVocalLevelChange = actions.onVocalLevelChange,
+                                reduceMotion = state.reduceMotion,
+                                highContrast = state.highContrast,
+                                horizontalPadding = 8.dp
+                            )
+                        } else {
+                            QueuePanel(
+                                queue = state.queue,
+                                autoplayQueue = state.autoplayQueue,
+                                history = state.history,
+                                capabilities = state.queueCapabilities,
+                                palette = palette,
+                                onPlayItem = actions.onQueueItemClick,
+                                onMove = actions.onQueueMove,
+                                onRemove = actions.onQueueRemove,
+                                onClear = actions.onQueueClear,
+                                onShuffleToggle = actions.onShuffleToggle,
+                                onRepeatCycle = actions.onRepeatCycle,
+                                onAutoplayToggle = actions.onAutoplayToggle,
+                                onCrossfadeToggle = actions.onCrossfadeToggle,
+                                onAddToQueue = actions.onAddToQueue,
+                                onHistoryItemClick = actions.onHistoryItemClick,
+                                reduceMotion = state.reduceMotion,
+                                horizontalPadding = 8.dp,
+                                artworkContent = { t, r, m -> artworkContent(t, r, false, m) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SquareArtworkStage(
+    track: Track,
+    playing: Boolean,
+    isFavorite: Boolean,
+    palette: PlayerThemePalette,
+    canFavorite: Boolean,
+    canMore: Boolean,
+    reduceMotion: Boolean,
+    horizontalPadding: Dp,
+    compactHeight: Boolean,
+    onToggleFavorite: () -> Unit,
+    onMoreClick: () -> Unit,
+    onArtistClick: (() -> Unit)?,
+    onArtworkClick: (() -> Unit)?,
+    artworkContent: @Composable (Track, Dp, Boolean, Modifier) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    // Signature Apple Music spring scale: slightly shrinks when paused, expands with rich shadow when playing
+    val artScale by animateFloatAsState(
+        targetValue = if (playing) 1f else 0.85f,
+        animationSpec = if (reduceMotion) tween(0) else spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessLow)
+    )
+    val shadowDp by animateDpAsState(
+        targetValue = if (playing) 24.dp else 8.dp,
+        animationSpec = tween(320)
+    )
+
+    Column(
+        modifier = modifier.padding(horizontal = horizontalPadding),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(vertical = 6.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            val side = minOf(maxWidth, maxHeight).coerceAtMost(420.dp)
+            Box(
+                modifier = Modifier
+                    .size(side)
+                    .scale(artScale)
+                    .shadow(
+                        elevation = shadowDp,
+                        shape = RoundedCornerShape(14.dp),
+                        ambientColor = Color.Black.copy(alpha = 0.48f),
+                        spotColor = Color.Black.copy(alpha = 0.56f)
+                    )
+                    .clip(RoundedCornerShape(14.dp))
+                    .let { m ->
+                        if (onArtworkClick != null) m.clickable(onClick = onArtworkClick) else m
+                    }
+            ) {
+                artworkContent(track, 14.dp, false, Modifier.fillMaxSize().aspectRatio(1f))
+            }
+        }
+
+        Spacer(Modifier.height(if (compactHeight) 8.dp else 14.dp))
+
+        NowPlayingMetadataRow(
+            track = track,
+            isFavorite = isFavorite,
+            palette = palette,
+            canFavorite = canFavorite,
+            canMore = canMore,
+            reduceMotion = reduceMotion,
+            onToggleFavorite = onToggleFavorite,
+            onMoreClick = onMoreClick,
+            onArtistClick = onArtistClick,
+            modifier = Modifier.padding(bottom = if (compactHeight) 8.dp else 12.dp)
+        )
+    }
+}
+
+@Composable
+private fun ImmersiveArtworkBackdrop(
+    track: Track,
+    onClick: (() -> Unit)?,
+    artworkContent: @Composable (Track, Dp, Boolean, Modifier) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val coverHeight = maxHeight * 0.68f
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(coverHeight)
+                // Offscreen alpha mask dissolves art cleanly into live animated background orbs with zero seam
+                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                .drawWithContent {
+                    drawContent()
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.0f to Color.Black,
+                            0.50f to Color.Black,
+                            0.78f to Color.Black.copy(alpha = 0.42f),
+                            1.0f to Color.Transparent
+                        ),
+                        blendMode = BlendMode.DstIn
+                    )
+                }
+                .let { m ->
+                    if (onClick != null) m.clickable(onClick = onClick) else m
+                }
+        ) {
+            artworkContent(track, 0.dp, true, Modifier.fillMaxSize())
+
+            // Gentle top vignette so status bar / grab handle stay legible
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(92.dp)
+                    .align(Alignment.TopCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color.Black.copy(alpha = 0.34f),
+                            1.0f to Color.Transparent
+                        )
+                    )
+            )
+
+            // Soft legibility scrim behind the metadata transition band for bright covers
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(coverHeight * 0.48f)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            0.55f to Color.Black.copy(alpha = 0.28f),
+                            1.0f to Color.Black.copy(alpha = 0.36f)
+                        )
+                    )
+            )
+        }
+    }
+}
+
+@Composable
+private fun NowPlayingMetadataRow(
+    track: Track,
+    isFavorite: Boolean,
+    palette: PlayerThemePalette,
+    canFavorite: Boolean,
+    canMore: Boolean,
+    reduceMotion: Boolean,
+    onToggleFavorite: () -> Unit,
+    onMoreClick: () -> Unit,
+    onArtistClick: (() -> Unit)?,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Column(
+            modifier = Modifier.weight(1f).padding(end = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = track.title,
+                color = palette.onBackground,
+                style = MochiTheme.textStyles.titleLarge.copy(
+                    fontSize = 21.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = track.artist,
+                color = palette.onBackgroundMuted,
+                style = MochiTheme.textStyles.body.copy(
+                    fontSize = 18.sp, lineHeight = 23.sp, fontWeight = FontWeight.Normal
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (onArtistClick != null) Modifier.clickable(onClick = onArtistClick) else Modifier
+            )
+        }
+
+        if (canFavorite) {
+            FavoriteStarButton(
+                isFavorite = isFavorite,
+                onClick = onToggleFavorite,
+                color = palette.onBackground,
+                size = 24.dp,
+                reduceMotion = reduceMotion
+            )
+        }
+        if (canMore) {
+            MochiIconButton(
+                onClick = onMoreClick,
+                size = 40.dp,
+                style = MochiButtonStyle.Text,
+                modifier = Modifier.semantics { contentDescription = text(Res.string.player_more_actions) }
+            ) {
+                MoreDotsIcon(color = palette.onBackground, size = 22.dp)
+            }
+        }
+    }
+}

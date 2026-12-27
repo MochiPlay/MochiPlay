@@ -1,0 +1,21 @@
+package dev.mochiplay.app
+
+import android.graphics.BitmapFactory
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+internal actual suspend fun decodeCover(path: String): ImageBitmap? = withContext(Dispatchers.IO) {
+    runCatching {
+        val file = CoverCache.resolve(path)?.path ?: return@withContext null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file, bounds)
+        val options = BitmapFactory.Options().apply {
+            while (maxOf(bounds.outHeight, bounds.outWidth) / inSampleSize.coerceAtLeast(1) > 1600) {
+                inSampleSize = inSampleSize.coerceAtLeast(1) * 2
+            }
+        }
+        BitmapFactory.decodeFile(file, options)?.asImageBitmap()
+    }.getOrNull()
+}

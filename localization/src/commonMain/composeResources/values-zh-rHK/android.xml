@@ -1,0 +1,20 @@
+<resources>
+    <string name="android_storage_removable">可移除式儲存空間</string>
+    <string name="android_storage_device">裝置儲存空間</string>
+    <string name="android_storage_numbered">%1$s %2$s</string>
+    <string name="android_download_restricted">系統已限制背景下載，請開啟 MochiPlay 後繼續下載。</string>
+    <string name="android_download_channel">音樂下載</string>
+    <string name="android_downloading">正在下載音樂</string>
+    <string name="android_pause_downloads">全部暫停</string>
+    <string name="android_no_picker">此裝置沒有可用的檔案選擇器。</string>
+    <string name="android_no_media">找不到可讀取的音訊或影片，請檢查檔案和存取權限。</string>
+    <string name="android_invalid_link">無法開啟此連結。</string>
+    <string name="android_no_handler">沒有可執行此操作的應用程式。</string>
+    <string name="android_output_unavailable">此裝置暫時無法切換音訊輸出。</string>
+    <string name="android_provider_player_required">此項目需要使用來源專屬的播放器。</string>
+    <string name="android_open_to_play">請開啟 MochiPlay 後重新播放。</string>
+    <string name="android_file_missing">找不到音樂檔案，請重新匯入。</string>
+    <string name="android_access_expired">檔案存取權限已失效，請重新選擇檔案以授權。</string>
+    <string name="android_unsupported_format">此裝置不支援此媒體格式。</string>
+    <string name="android_playback_failed">無法播放此項目（錯誤代碼：%1$s）。</string>
+</resources>

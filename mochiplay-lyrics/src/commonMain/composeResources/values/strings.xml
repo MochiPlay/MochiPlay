@@ -1,0 +1,5 @@
+<resources>
+    <string name="play_from_line">Play from this line</string>
+    <string name="select_lyrics">Select lyrics</string>
+    <string name="instrumental_break">Instrumental break</string>
+</resources>

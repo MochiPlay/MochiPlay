@@ -1,0 +1,5 @@
+<resources>
+    <string name="language_name">English</string>
+    <string name="language">Language</string>
+    <string name="music_folder">Music folder</string>
+</resources>

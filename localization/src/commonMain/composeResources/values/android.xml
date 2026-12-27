@@ -1,0 +1,20 @@
+<resources>
+    <string name="android_storage_removable">Removable storage</string>
+    <string name="android_storage_device">Device storage</string>
+    <string name="android_storage_numbered">%1$s %2$s</string>
+    <string name="android_download_restricted">Android paused background downloads. Open MochiPlay to resume.</string>
+    <string name="android_download_channel">Music downloads</string>
+    <string name="android_downloading">Downloading music</string>
+    <string name="android_pause_downloads">Pause all</string>
+    <string name="android_no_picker">No file picker is available on this device.</string>
+    <string name="android_no_media">No readable audio or video found. Check the files and access permissions.</string>
+    <string name="android_invalid_link">Unable to open this link.</string>
+    <string name="android_no_handler">No app is available for this action.</string>
+    <string name="android_output_unavailable">Audio output switching is unavailable on this device right now.</string>
+    <string name="android_provider_player_required">This item requires the source’s own player.</string>
+    <string name="android_open_to_play">Open MochiPlay to restart playback.</string>
+    <string name="android_file_missing">Music file not found. Import it again.</string>
+    <string name="android_access_expired">File access expired. Select the file again to restore access.</string>
+    <string name="android_unsupported_format">This device does not support this media format.</string>
+    <string name="android_playback_failed">Unable to play this item (error %1$s).</string>
+</resources>

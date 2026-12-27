@@ -1,0 +1,22 @@
+<resources>
+    <string name="desktop_app_name">MochiPlay</string>
+    <string name="desktop_music_folder">Choose a Music Folder</string>
+    <string name="desktop_select_folder">Select Folder</string>
+    <string name="desktop_pick_media">Choose Music or Videos</string>
+    <string name="desktop_clipboard_busy">The clipboard is busy. Try again in a moment.</string>
+    <string name="desktop_link_error">Unable to open this link.</string>
+    <string name="desktop_sound_settings">Choose an output device in your system sound settings.</string>
+    <string name="desktop_source_error">The desktop player cannot open this media source.</string>
+    <string name="desktop_file_unavailable">This file is missing or unreadable. Import or download it again.</string>
+    <string name="desktop_runtime_missing">The playback engine could not load. Check your installation.</string>
+    <string name="desktop_open_failed">Unable to open this file. Check the file and try again.</string>
+    <string name="desktop_access_denied">You do not have permission to play this file.</string>
+    <string name="desktop_unsupported_format">This media format is not supported.</string>
+    <string name="desktop_decode_failed">Unable to decode this file. Check that the file is complete.</string>
+    <string name="desktop_play_failed">Playback failed. Try again.</string>
+    <string name="desktop_default_output">Default system output · %1$s</string>
+    <string name="window_minimize">Minimize</string>
+    <string name="window_maximize">Maximize</string>
+    <string name="window_restore">Restore</string>
+    <string name="window_close">Close</string>
+</resources>

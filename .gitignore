@@ -1,0 +1,55 @@
+# Gradle & Kotlin
+.gradle/
+.kotlin/
+**/build/
+local.properties
+*.hprof
+
+# IDE & editor
+.idea/
+.vscode/
+*.iml
+*.ipr
+*.iws
+*.swp
+*.swo
+*~
+
+# Signing & secrets
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+.env
+.env.*
+
+# Logs & temp files
+*.log
+*.tmp
+*.bak
+*.orig
+__pycache__/
+*.py[cod]
+
+# OS metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Agent workspace & plans
+.narrafork/
+plans/
+**/plans/
+plan*.md
+*.plan.md
+*.draft.md
+
+# Tests & test fixtures
+**/src/test/
+**/src/androidTest/
+**/src/*Test/
+**/testdata/
+**/test-results/
+**/reports/
