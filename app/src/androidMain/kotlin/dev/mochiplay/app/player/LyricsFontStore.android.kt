@@ -6,6 +6,30 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.Typeface as ComposeTypeface
 import androidx.compose.ui.text.font.Font
 
+@androidx.compose.runtime.Composable
+internal actual fun rememberPlayerFonts(filesDir: String): dev.mochiplay.lyrics.LyricsFonts {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    return androidx.compose.runtime.remember(context, filesDir) {
+        val appleMusic = "com.apple.android.music"
+        val resources = try {
+            context.packageManager.getResourcesForApplication(appleMusic)
+        } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+            null
+        }
+        PlayerFonts { key ->
+            if (resources == null || android.os.Build.VERSION.SDK_INT < 29) return@PlayerFonts null
+            val id = resources.getIdentifier(key.face.resource, "font", appleMusic)
+            if (id == 0) return@PlayerFonts null
+            val builder = android.graphics.fonts.Font.Builder(resources, id).setWeight(key.weight.weight)
+            if (key.variable) builder.setFontVariationSettings("'wght' ${key.weight.weight}, 'opsz' ${key.opticalSize}")
+            val font = builder.build()
+            val family = android.graphics.fonts.FontFamily.Builder(font).build()
+            val typeface = Typeface.CustomFallbackBuilder(family).setStyle(font.style).build()
+            FontFamily(ComposeTypeface(typeface))
+        }
+    }
+}
+
 actual object LyricsFontStore {
     actual fun isInstalled(filesDir: String): Boolean = LyricsFontFiles.isInstalled(filesDir)
 
@@ -24,11 +48,11 @@ actual object LyricsFontStore {
                     700 -> FontWeight.Bold
                     else -> FontWeight.Normal
                 }
-                Font(file = LyricsFontFiles.fileFor(filesDir, spec), weight = weight)
+                Font(file = java.io.File(LyricsFontFiles.fileFor(filesDir, spec).toString()), weight = weight)
             }
             FontFamily(fonts)
         }.getOrNull() ?: runCatching {
-            val bold = LyricsFontFiles.fileFor(filesDir, LyricsFontFiles.specs.last())
+            val bold = LyricsFontFiles.fileFor(filesDir, LyricsFontFiles.specs.last()).toString()
             FontFamily(ComposeTypeface(Typeface.createFromFile(bold)))
         }.getOrNull()
     }

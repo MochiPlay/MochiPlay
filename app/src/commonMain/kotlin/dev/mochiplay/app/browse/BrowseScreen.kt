@@ -254,15 +254,22 @@ fun BrowseScreen(store: AppStore, wide: Boolean, modifier: Modifier = Modifier, 
                     },
                     floatingBottom = if (isSearch && search != null) ({
                         Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                            Box(Modifier.fillMaxWidth().padding(horizontal = metrics.edge)) {
-                                SearchBox(
-                                    store.query,
-                                    if (store.can(Action.SEARCH_LYRICS)) text(Res.string.browse_search_hint_lyrics) else text(Res.string.browse_search_hint),
-                                    search::edit,
-                                    { search.focused = it },
-                                    { search.save() },
-                                    if (metrics.desktop) scrollSerial else null,
-                                )
+                            val chrome = LocalWindowChrome.current
+                            Row(Modifier.fillMaxWidth().padding(horizontal = metrics.edge)) {
+                                Box(Modifier.weight(1f)) {
+                                    SearchBox(
+                                        store.query,
+                                        if (store.can(Action.SEARCH_LYRICS)) text(Res.string.browse_search_hint_lyrics) else text(Res.string.browse_search_hint),
+                                        search::edit,
+                                        { search.focused = it },
+                                        { search.save() },
+                                        if (metrics.desktop) scrollSerial else null,
+                                    )
+                                }
+                                if (chrome != null) {
+                                    Spacer(Modifier.width(64.dp).height(44.dp).windowDragArea())
+                                    Spacer(Modifier.width(chrome.controlsInset + 10.dp - metrics.edge))
+                                }
                             }
                             if (showScope) {
                                 browser.SearchScopeControl(search)

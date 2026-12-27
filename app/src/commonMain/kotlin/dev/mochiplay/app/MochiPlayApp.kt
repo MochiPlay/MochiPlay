@@ -91,10 +91,16 @@ fun MochiPlayApp(store: AppStore, titleBar: (@Composable () -> Unit)? = null) {
                     LocalMochiReduceMotion provides if (store.reduceMotion) true else null,
                     LocalTextStyle provides effectiveTextStyle
                 ) {
-                    Column(Modifier.fillMaxSize().background(MochiTheme.colorScheme.background)) {
-                        bar?.invoke()
-                        MochiNavHost(rememberMochiNavigator("music"), windowGlass = glassEnabled) {
-                            MochiPageMenuHost { MusicWindow(store) }
+                    val chrome = LocalWindowChrome.current
+                    Box(Modifier.fillMaxSize().background(MochiTheme.colorScheme.background)) {
+                        Column {
+                            bar?.invoke()
+                            MochiNavHost(rememberMochiNavigator("music"), windowGlass = glassEnabled) {
+                                MochiPageMenuHost { MusicWindow(store) }
+                            }
+                        }
+                        if (chrome != null) {
+                            chrome.Controls(Modifier.align(Alignment.TopEnd).padding(top = 5.dp, end = 10.dp))
                         }
                     }
                 }
@@ -166,14 +172,27 @@ private fun MochiTextStyles.withFontFamily(fontFamily: FontFamily?): MochiTextSt
 private fun MusicWindow(store: AppStore) {
     val scheme = MochiTheme.colorScheme
     val focus = remember { FocusRequester() }
-    val window = LocalWindowInfo.current.containerSize
-    val wide = with(LocalDensity.current) { window.width >= 880.dp.roundToPx() && window.height >= 440.dp.roundToPx() }
+    val window = LocalWindowInfo.current
+    val density = LocalDensity.current
+    // Layout handles continuous resizing. Recompose the shell only when its breakpoint changes.
+    val wide by remember(window, density) {
+        val minWidth = with(density) { 880.dp.roundToPx() }
+        val minHeight = with(density) { 440.dp.roundToPx() }
+        derivedStateOf { window.containerSize.let { it.width >= minWidth && it.height >= minHeight } }
+    }
+    val sidebarWidth by remember(window, density) {
+        val threshold = with(density) { 1040.dp.roundToPx() }
+        derivedStateOf { if (window.containerSize.width < threshold) 200.dp else 232.dp }
+    }
     Box(Modifier.fillMaxSize().background(scheme.background)
         .focusRequester(focus).onKeyEvent { e -> handleKeys(e,store) }.focusable()) {
         val tabs = store.tabs
         val inset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         if (!store.consent) {
             ConnectScreen(store)
+            if (LocalWindowChrome.current != null) {
+                Spacer(Modifier.fillMaxWidth().height(54.dp).windowDragArea())
+            }
         } else {
             val playerMotion = remember(store) { PlayerMotion() }
             // Keep the page and its open overlays mounted across the sidebar breakpoint.
@@ -182,14 +201,14 @@ private fun MusicWindow(store: AppStore) {
                 state = sidebar,
                 sidebar = { Sidebar(store, tabs) },
                 style = MochiSidebarStyle.Docked,
-                maxWidth = if (with(LocalDensity.current) { window.width < 1040.dp.roundToPx() }) 200.dp else 232.dp
+                maxWidth = sidebarWidth
             ) {
                 Box(Modifier.fillMaxSize()) {
                     val backdrop = rememberMochiBarBackdrop(scheme.background)
                     Box(Modifier.fillMaxSize().background(scheme.background).mochiBackdropSource(backdrop)) {
-                        val bottom = inset + playerBottomPadding(wide, store.current != null || playerMotion.sheetPresent)
+                        val padding = playerBottomPadding(wide, store.current != null || playerMotion.sheetPresent)
                         key(store.provider.id, store.source.account, store.source.region) {
-                            MusicPages(store, wide, bottom)
+                            MusicPages(store, wide, inset, padding)
                         }
                     }
                     CompositionLocalProvider(LocalMochiBackdrop provides backdrop) {
@@ -214,6 +233,9 @@ private fun MusicWindow(store: AppStore) {
                 }
             }
             PlayerOverlay(store, playerMotion, wide)
+            if (LocalWindowChrome.current != null && (store.showPlayer || store.page == PageId.TERMS || store.problem != null && store.tracks.isEmpty())) {
+                Spacer(Modifier.fillMaxWidth().padding(start = 84.dp, end = 156.dp).height(52.dp).windowDragArea())
+            }
         }
         val toast = rememberMochiToastState()
         LaunchedEffect(store) {
@@ -228,8 +250,9 @@ private fun MusicWindow(store: AppStore) {
 }
 
 @Composable
-private fun MusicPages(store: AppStore, wide: Boolean, bottom: Dp) {
+private fun MusicPages(store: AppStore, wide: Boolean, inset: Dp, padding: State<Dp>) {
     PageTransition(store.pageFrame, wide) { route, active ->
+        val bottom = inset + (if (wide) 24.dp else 92.dp) + padding.value
         val page = route.page
         val full = Modifier.fillMaxSize()
         when (page) {

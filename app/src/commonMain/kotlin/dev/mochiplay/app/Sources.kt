@@ -62,7 +62,11 @@ private fun TermsPage(store: AppStore, connecting: Boolean, bottom: Dp) {
         val gap = if (split) 24.dp else 16.dp
         Column(Modifier.widthIn(max = if (split) 980.dp else 600.dp).fillMaxWidth()
             .verticalScroll(scroll).heightIn(min = if (connecting) maxHeight else 0.dp)
-            .padding(start = edge, end = edge, top = if (connecting) gap else 12.dp, bottom = bottom + 24.dp),
+            .padding(start = edge, end = edge, top = when {
+                LocalWindowChrome.current != null -> 56.dp
+                connecting -> gap
+                else -> 12.dp
+            }, bottom = bottom + 24.dp),
             verticalArrangement = Arrangement.spacedBy(gap, Alignment.CenterVertically)) {
             val heading: @Composable () -> Unit = {
                 SourceHeading(store, connecting)

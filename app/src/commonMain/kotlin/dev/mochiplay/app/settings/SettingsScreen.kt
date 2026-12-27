@@ -251,7 +251,7 @@ private fun LyricsFontSettingRow(store: AppStore) {
         visible = confirmDownload,
         onDismissRequest = { confirmDownload = false },
         title = "下载 Apple SF Pro 字体",
-        message = "将从 Apple 官方服务器（apple.com）下载 SF Pro Display 字体（约 1.7 MB，Regular/Medium/SemiBold/Bold），仅保存在本机，并统一应用到整个 App 的界面与歌词排版。中文字体与 Apple Music Android 原版一致，使用系统 CJK 字体。",
+        message = dev.mochiplay.app.player.fontDownloadMessage,
         actions = persistentListOf(
             MochiDialogAction("取消", MochiDialogActionRole.Cancel),
             MochiDialogAction("同意并下载", MochiDialogActionRole.Primary) { store.downloadLyricsFont() },
@@ -261,7 +261,7 @@ private fun LyricsFontSettingRow(store: AppStore) {
         visible = confirmDelete,
         onDismissRequest = { confirmDelete = false },
         title = "移除 SF Pro 字体",
-        message = "删除本地缓存的 SF Pro Display 字体文件后，界面与歌词将回退至系统字体。",
+        message = "删除下载的四款 SF Pro Display 并停用歌词的 Apple 字体。另行导入的字体文件会保留。",
         actions = persistentListOf(
             MochiDialogAction("取消", MochiDialogActionRole.Cancel),
             MochiDialogAction("删除", MochiDialogActionRole.Destructive) { store.removeLyricsFont() },

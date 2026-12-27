@@ -30,6 +30,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,11 +39,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -61,8 +60,8 @@ import androidx.compose.ui.unit.sp
 import dev.mochiplay.i18n.*
 import dev.mochiplay.lyrics.LyricsLine
 import dev.mochiplay.lyrics.LyricsPlayback
+import dev.mochiplay.provider.AudioFormat
 import dev.mochiplay.provider.AudioVariant
-import dev.mochiplay.provider.PlaybackState
 import dev.mochiplay.provider.Track
 import ui.feice.mochi.basic.MochiButtonDefaults
 import ui.feice.mochi.basic.MochiButtonStyle
@@ -75,12 +74,24 @@ import ui.feice.mochi.theme.MochiTheme
 enum class NowPlayingMode { ARTWORK, LYRICS, QUEUE }
 enum class ArtworkLayout { SQUARE, IMMERSIVE }
 
-@Immutable
+@Stable
+data class PlayerPlayback(
+    val positionMs: State<Long>,
+    val volume: State<Float>,
+    val playing: Boolean,
+    val durationMs: Long,
+    val buffering: Boolean,
+    val rate: Float,
+    val format: AudioFormat?,
+    val output: AudioFormat?,
+    val route: String?
+)
+
+@Stable
 data class NowPlayingUiState(
     val track: Track,
-    val playback: PlaybackState,
-    val positionMs: Long,
-    val lyricsPlayback: LyricsPlayback,
+    val playback: PlayerPlayback,
+    val lyricsPlayback: State<LyricsPlayback>,
     val lyricsState: LyricsUiState = LyricsUiState.Unavailable(),
     val lyricsOptions: LyricsDisplayOptions = LyricsDisplayOptions(),
     val vocalControl: VocalControlState? = null,
@@ -431,7 +442,7 @@ fun NowPlayingSheet(
                             verticalArrangement = Arrangement.spacedBy(if (compactHeight) 4.dp else 10.dp)
                         ) {
                             PlayerProgressSection(
-                                positionMs = state.positionMs,
+                                positionMs = state.playback.positionMs,
                                 durationMs = durationMs,
                                 format = state.playback.format,
                                 onSeek = actions.onSeek,
@@ -614,14 +625,7 @@ private fun WideNowPlayingContent(
                         Box(
                             modifier = Modifier
                                 .size(side)
-                                .scale(artScale)
-                                .shadow(
-                                    elevation = if (state.playback.playing) 24.dp else 8.dp,
-                                    shape = RoundedCornerShape(14.dp),
-                                    ambientColor = Color.Black.copy(alpha = 0.48f),
-                                    spotColor = Color.Black.copy(alpha = 0.56f)
-                                )
-                                .clip(RoundedCornerShape(14.dp))
+                                .artworkLayer({ artScale }) { if (state.playback.playing) 24.dp else 8.dp }
                                 .let { m ->
                                     if (actions.onToggleArtworkLayout != null) m.clickable { actions.onToggleArtworkLayout.invoke() }
                                     else m
@@ -655,7 +659,7 @@ private fun WideNowPlayingContent(
                             onArtistClick = actions.onArtistClick
                         )
                         PlayerProgressSection(
-                            positionMs = state.positionMs,
+                            positionMs = state.playback.positionMs,
                             durationMs = durationMs,
                             format = state.playback.format,
                             onSeek = actions.onSeek,
@@ -822,14 +826,7 @@ private fun SquareArtworkStage(
             Box(
                 modifier = Modifier
                     .size(side)
-                    .scale(artScale)
-                    .shadow(
-                        elevation = shadowDp,
-                        shape = RoundedCornerShape(14.dp),
-                        ambientColor = Color.Black.copy(alpha = 0.48f),
-                        spotColor = Color.Black.copy(alpha = 0.56f)
-                    )
-                    .clip(RoundedCornerShape(14.dp))
+                    .artworkLayer({ artScale }) { shadowDp }
                     .let { m ->
                         if (onArtworkClick != null) m.clickable(onClick = onArtworkClick) else m
                     }
@@ -855,6 +852,18 @@ private fun SquareArtworkStage(
     }
 }
 
+private val ArtworkShape = RoundedCornerShape(14.dp)
+
+private fun Modifier.artworkLayer(scale: () -> Float, elevation: () -> Dp) = graphicsLayer {
+    scaleX = scale()
+    scaleY = scaleX
+    shadowElevation = elevation().toPx()
+    shape = ArtworkShape
+    ambientShadowColor = Color.Black.copy(alpha = 0.48f)
+    spotShadowColor = Color.Black.copy(alpha = 0.56f)
+    clip = true
+}
+
 @Composable
 private fun ImmersiveArtworkBackdrop(
     track: Track,
@@ -870,17 +879,17 @@ private fun ImmersiveArtworkBackdrop(
                 .height(coverHeight)
                 // Offscreen alpha mask dissolves art cleanly into live animated background orbs with zero seam
                 .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                .drawWithContent {
-                    drawContent()
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0.0f to Color.Black,
-                            0.50f to Color.Black,
-                            0.78f to Color.Black.copy(alpha = 0.42f),
-                            1.0f to Color.Transparent
-                        ),
-                        blendMode = BlendMode.DstIn
+                .drawWithCache {
+                    val mask = Brush.verticalGradient(
+                        0.0f to Color.Black,
+                        0.50f to Color.Black,
+                        0.78f to Color.Black.copy(alpha = 0.42f),
+                        1.0f to Color.Transparent
                     )
+                    onDrawWithContent {
+                        drawContent()
+                        drawRect(mask, blendMode = BlendMode.DstIn)
+                    }
                 }
                 .let { m ->
                     if (onClick != null) m.clickable(onClick = onClick) else m

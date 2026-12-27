@@ -21,6 +21,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -109,11 +110,10 @@ internal fun AppStore.displayedTrack(): Track? =
     if (LocalPlayerMotion.current == null) current else rememberForExit(current)
 
 @Composable
-internal fun playerBottomPadding(wide: Boolean, visible: Boolean): Dp {
+internal fun playerBottomPadding(wide: Boolean, visible: Boolean): State<Dp> {
     val height = if (wide) 78.dp else 72.dp
-    val extra by animateDpAsState(if (visible) height else 0.dp,
+    return animateDpAsState(if (visible) height else 0.dp,
         tween(if (mochiReduceMotion()) 0 else if (visible) 230 else 180, easing = playerEase))
-    return (if (wide) 24.dp else 92.dp) + extra
 }
 
 private fun Modifier.blockInput() = clearAndSetSemantics { }.pointerInput(Unit) {

@@ -4,6 +4,7 @@ plugins {
     id("com.android.kotlin.multiplatform.library")
     id("org.jetbrains.compose")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("com.bitsycore.compose-desktop-native.bridge")
 }
 
 compose.resources {
@@ -26,6 +27,7 @@ kotlin {
         androidResources { enable = true }
     }
     jvm("desktop")
+    mingwX64()
     sourceSets {
         commonMain.dependencies {
             api(project(":providers:api"))
@@ -34,10 +36,22 @@ kotlin {
             api("org.jetbrains.compose.runtime:runtime:1.12.2")
             api("org.jetbrains.compose.foundation:foundation:1.12.2")
             api("org.jetbrains.compose.ui:ui:1.12.2")
-            implementation("io.github.feice11:mochi-compose:0.7.0")
-            implementation("io.github.feice11:mochi-ios:0.7.0")
-            implementation("io.github.feice11:mochi-icons:0.7.0")
-            implementation("io.github.alexzhirkevich:qrose:1.1.2")
+            implementation("com.squareup.okio:okio:3.16.4")
+            implementation("io.ktor:ktor-client-core:3.4.3")
+        }
+        listOf("androidMain", "desktopMain").forEach { name ->
+            named(name).dependencies {
+                implementation("io.ktor:ktor-client-okhttp:3.4.3")
+                implementation("io.github.feice11:mochi-compose:0.7.0")
+                implementation("io.github.feice11:mochi-ios:0.7.0")
+                implementation("io.github.feice11:mochi-icons:0.7.0")
+                implementation("io.github.alexzhirkevich:qrose:1.1.2")
+            }
+        }
+        mingwX64Main.dependencies {
+            implementation(project(":native-ui"))
+            implementation("io.ktor:ktor-client-winhttp:3.4.3")
+            implementation("org.jetbrains.kotlinx:atomicfu:0.31.0")
         }
         androidMain {
             kotlin.srcDir("src/jvmMain/kotlin")
@@ -47,7 +61,7 @@ kotlin {
                 for (lib in listOf("exoplayer", "session", "ui")) implementation("androidx.media3:media3-$lib:1.11.2")
             }
         }
-        val desktopMain by getting {
+        named("desktopMain") {
             kotlin.srcDir("src/jvmMain/kotlin")
             dependencies {
                 implementation(compose.desktop.currentOs)

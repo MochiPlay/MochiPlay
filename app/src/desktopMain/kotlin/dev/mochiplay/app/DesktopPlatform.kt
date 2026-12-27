@@ -65,7 +65,7 @@ class DesktopPlatform : Platform {
         Files.createDirectories(base.toPath()).toAbsolutePath().toString()
     }
 
-    init { CoverCache.setCacheDir(File(filesDir, "covers")) }
+    init { CoverCache.setCacheDir(File(filesDir, "covers").absolutePath) }
 
     @Composable
     override fun Video(modifier: Modifier) = playback.Video(modifier)

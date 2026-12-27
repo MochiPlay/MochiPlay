@@ -6,9 +6,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,6 +31,8 @@ import dev.mochiplay.provider.Selection
 import dev.mochiplay.provider.Track
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.basic.MochiConfirmationDialog
 import ui.feice.mochi.basic.MochiDialog
@@ -82,6 +86,23 @@ private fun StoreArtwork(
     }
 }
 
+/** Freeze the last sample for exit. Frequent position and volume changes only reach their consumers. */
+@Composable
+private fun PlaybackBinding(store: AppStore, content: @Composable (PlayerPlayback) -> Unit) {
+    val sample = rememberForExit(store.playback.takeIf { store.current != null }) ?: store.playback
+    content(PlayerPlayback(
+        positionMs = rememberUpdatedState(sample.positionMs),
+        volume = rememberUpdatedState(sample.volume),
+        playing = sample.playing,
+        durationMs = sample.durationMs,
+        buffering = sample.buffering,
+        rate = sample.rate,
+        format = sample.format,
+        output = sample.output,
+        route = sample.route
+    ))
+}
+
 /**
  * Full-screen Now Playing entry point connected directly to [AppStore].
  * Honors provider capabilities, reuses shared [Art], parses TTML/LRC/Plain via `:mochiplay-lyrics`,
@@ -91,9 +112,8 @@ private fun StoreArtwork(
 fun PlayerScreen(
     store: AppStore,
     modifier: Modifier = Modifier
-) {
-    val track = store.displayedTrack() ?: return
-    val playback = store.playback
+) = PlaybackBinding(store) { playback ->
+    val track = store.displayedTrack() ?: return@PlaybackBinding
     val durationMs = if (playback.durationMs > 0L) playback.durationMs else track.durationMs
 
     var preferImmersive by remember(track.id) { mutableStateOf(track.video || !track.artworkVideo.isNullOrBlank()) }
@@ -113,52 +133,53 @@ fun PlayerScreen(
     val canShareLyrics = store.can(Action.SHARE_LYRICS, track) && store.source.capabilities.shareLimit > 0
     val canReportLyrics = store.can(Action.REPORT, track)
 
-    // Sample monotonic clock ONLY when actual playback snapshot fields change (never per-frame)
-    val lyricsPlayback = remember(
-        track.id,
-        playback.positionMs,
-        playback.playing,
-        playback.buffering,
-        playback.rate,
-        store.seekSerial
-    ) {
-        LyricsPlayback(
-            positionMs = playback.positionMs,
-            isPlaying = playback.playing,
-            isBuffering = playback.buffering,
-            speed = playback.rate,
-            seekSerial = store.seekSerial
-        )
+    // The clock is needed only by mounted lyrics, not by the cover or queue.
+    val seekSerial = store.seekSerial
+    val lyricsPlayback = remember(track.ref, playback.positionMs, playback.playing, playback.buffering, playback.rate, seekSerial) {
+        derivedStateOf {
+            LyricsPlayback(
+                positionMs = playback.positionMs.value,
+                isPlaying = playback.playing,
+                isBuffering = playback.buffering,
+                speed = playback.rate,
+                seekSerial = seekSerial
+            )
+        }
     }
 
     val rawLyrics = store.lyrics
-    val lyricsSettled = !canLyrics || store.lyricsLoadedForRef == track.ref
-    val waitingForLyrics = canLyrics && !lyricsSettled
-    val lyricsState = remember(track.ref, rawLyrics, canLyrics, waitingForLyrics) {
-        when {
-            !canLyrics -> {
-                val msg = store.status(Action.LYRICS, track).message.ifBlank { null }
-                LyricsUiState.Unavailable(msg)
+    val lyricsState = when {
+        !canLyrics -> LyricsUiState.Unavailable(store.status(Action.LYRICS, track).message.ifBlank { null })
+        store.lyricsLoadedForRef != track.ref -> LyricsUiState.Loading
+        rawLyrics == null -> LyricsUiState.Unavailable(null)
+        else -> {
+            // Reset before launching, so a previous song cannot flash or open the wrong mode.
+            val language = store.language
+            val parsed = remember(track.ref, rawLyrics, language, durationMs.takeIf { it > 0L }) {
+                mutableStateOf<LyricsUiState>(LyricsUiState.Loading)
             }
-            waitingForLyrics -> LyricsUiState.Loading
-            rawLyrics == null -> LyricsUiState.Unavailable(null)
-            else -> {
-                val rev = "${rawLyrics.text.hashCode()}_${rawLyrics.translation?.hashCode() ?: 0}_${rawLyrics.romanization?.hashCode() ?: 0}"
-                val doc = LyricsParser.parse(
-                    text = rawLyrics.text,
-                    trackId = track.id,
-                    revision = rev,
-                    durationMs = durationMs.takeIf { it > 0L },
-                    format = LyricsFormat.Auto,
-                    translation = rawLyrics.translation,
-                    romanization = rawLyrics.romanization
-                )
-                if (doc.lines.isEmpty()) LyricsUiState.Unavailable(null)
-                else LyricsUiState.Ready(doc)
+            LaunchedEffect(parsed) {
+                parsed.value = withContext(Dispatchers.Default) {
+                    val rev = "${rawLyrics.text.hashCode()}_${rawLyrics.translation?.hashCode() ?: 0}_${rawLyrics.romanization?.hashCode() ?: 0}"
+                    val doc = LyricsParser.parse(
+                        text = rawLyrics.text,
+                        trackId = track.id,
+                        revision = rev,
+                        durationMs = durationMs.takeIf { it > 0L },
+                        format = LyricsFormat.Auto,
+                        translation = rawLyrics.translation,
+                        romanization = rawLyrics.romanization,
+                        preferredLanguage = language,
+                    )
+                    if (doc.lines.isEmpty()) LyricsUiState.Unavailable(null)
+                    else LyricsUiState.Ready(doc)
+                }
             }
+            parsed.value
         }
     }
-    val hasLyrics = canLyrics && lyricsState is LyricsUiState.Ready && lyricsState.document.lines.isNotEmpty()
+    val lyricsSettled = lyricsState !is LyricsUiState.Loading
+    val hasLyrics = lyricsState is LyricsUiState.Ready
     val lyricsUnavailable = lyricsSettled && !hasLyrics
 
     // Synchronize the displayed player page with the remembered preference and current track lyrics availability:
@@ -181,16 +202,20 @@ fun PlayerScreen(
         }
     }
 
-    // Build upcoming queue relative to store.queueIndex so duplicate tracks retain exact absolute index
-    val startUpcoming = (store.queueIndex + 1).coerceAtLeast(0).coerceAtMost(store.queue.size)
-    val upcomingItems = remember(store.queue, startUpcoming) {
-        store.queue.subList(startUpcoming, store.queue.size).mapIndexed { offset, t ->
-            val absIdx = startUpcoming + offset
-            QueueItem(uid = "${absIdx}_${t.id}", track = t)
+    // LazyColumn needs keys for visible rows only. Avoid building a list and reverse map for
+    // the entire library when the player opens or the current queue index advances.
+    val queue = store.queue
+    val startUpcoming = (store.queueIndex + 1).coerceIn(0, queue.size)
+    val upcomingItems = remember(queue, startUpcoming) {
+        object : AbstractList<QueueItem>() {
+            override val size = queue.size - startUpcoming
+            override fun get(index: Int): QueueItem {
+                if (index !in indices) throw IndexOutOfBoundsException("Queue item $index")
+                val absolute = startUpcoming + index
+                val item = queue[absolute]
+                return QueueItem(uid = "${absolute}_${item.id}", track = item, queueIndex = absolute)
+            }
         }
-    }
-    val uidToAbsIndex = remember(upcomingItems, startUpcoming) {
-        upcomingItems.mapIndexed { offset, item -> item.uid to (startUpcoming + offset) }.toMap()
     }
     val historyItems = remember(store.library.history, store.tracks) {
         store.library.history.mapIndexedNotNull { idx, id ->
@@ -222,7 +247,6 @@ fun PlayerScreen(
     val uiState = NowPlayingUiState(
         track = track,
         playback = playback,
-        positionMs = playback.positionMs,
         lyricsPlayback = lyricsPlayback,
         lyricsState = lyricsState,
         lyricsOptions = LyricsDisplayOptions(
@@ -230,6 +254,7 @@ fun PlayerScreen(
             showRomanization = showRomanization && canRomanization,
             fontSize = if (store.largeLyrics) 40.sp else 34.sp,
             fontFamily = store.lyricsFontFamily,
+            fonts = if (store.lyricsFontFamily != null && hasLyrics) rememberPlayerFonts(store.platform.filesDir) else null,
             canToggleTranslation = canTranslation,
             canToggleRomanization = canRomanization,
             canAdjustFontSize = true
@@ -285,13 +310,13 @@ fun PlayerScreen(
         onRepeatCycle = { store.cycleRepeat() },
         onAutoplayToggle = { store.toggleAutoplay() },
         onQueueItemClick = { item ->
-            uidToAbsIndex[item.uid]?.let { abs -> store.playIndex(abs) }
+            item.queueIndex?.let { store.playIndex(it) }
         },
         onQueueMove = { fromUpcoming, toUpcoming ->
             store.move(startUpcoming + fromUpcoming, startUpcoming + toUpcoming)
         },
         onQueueRemove = { item ->
-            uidToAbsIndex[item.uid]?.let { abs -> store.remove(abs) }
+            item.queueIndex?.let { store.remove(it) }
         },
         onQueueClear = { store.clearQueue() },
         onHistoryItemClick = { item -> store.play(item.track) },
@@ -350,7 +375,7 @@ fun PlayerScreen(
         visible = shouldPromptFont,
         onDismissRequest = { store.markLyricsFontPrompted() },
         title = "下载 Apple SF Pro 字体",
-        message = "是否从 Apple 官方服务器（apple.com）下载 SF Pro Display 字体（约 1.7 MB），统一应用到整个 App 的界面与歌词排版？\n\n中文字体与 Apple Music Android 原版一致，继续使用系统 CJK 字体（官方 CDN 仅提供 4,788 字的网页子集，不适合完整歌词与界面）。字体仅缓存在本机，可随时在设置中删除。",
+        message = fontDownloadMessage,
         actions = persistentListOf(
             MochiDialogAction("暂不下载", MochiDialogActionRole.Cancel) { store.markLyricsFontPrompted() },
             MochiDialogAction("同意并下载", MochiDialogActionRole.Primary) { store.downloadLyricsFont() },
@@ -432,13 +457,9 @@ private fun LyricsLineActions(
 fun MiniPlayer(
     store: AppStore,
     modifier: Modifier = Modifier
-) {
+) = PlaybackBinding(store) { playback ->
     val track = store.displayedTrack()
-    val playback = rememberForExit(store.playback.takeIf { store.current != null }) ?: store.playback
     val duration = track?.let { if (playback.durationMs > 0L) playback.durationMs else it.durationMs } ?: 0L
-    val progress = if (track != null && !track.live && duration > 0L) {
-        (playback.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-    } else null
 
     MiniPlayerBar(
         track = track,
@@ -448,7 +469,9 @@ fun MiniPlayer(
         darkTheme = MochiTheme.colorScheme.isDark,
         highContrast = store.highContrast,
         reduceMotion = mochiReduceMotion(),
-        progressFraction = progress,
+        progressFraction = if (track != null && !track.live && duration > 0L) {
+            { (playback.positionMs.value.toFloat() / duration).coerceIn(0f, 1f) }
+        } else null,
         onExpand = { store.showPlayer = true },
         onPlayPause = { store.toggle() },
         onNext = { store.next() },
@@ -463,9 +486,8 @@ fun MiniPlayer(
 fun DesktopBar(
     store: AppStore,
     modifier: Modifier = Modifier
-) {
+) = PlaybackBinding(store) { playback ->
     val track = store.displayedTrack()
-    val playback = rememberForExit(store.playback.takeIf { store.current != null }) ?: store.playback
     val duration = track?.let { if (playback.durationMs > 0L) playback.durationMs else it.durationMs } ?: 0L
     val canLyrics = track != null && store.can(Action.LYRICS, track)
     val canQueue = store.can(Action.QUEUE, track)
@@ -551,7 +573,9 @@ fun QualityDialog(store: AppStore) {
 
     // A fixed version is identified by its catalog ID, not the decoder's measured bitrate or codec spelling.
     // With adaptive selection the requested version need not be the one being played.
-    val stream = store.playback.format
+    val stream by remember(store) { derivedStateOf { store.playback.format } }
+    val output by remember(store) { derivedStateOf { store.playback.output } }
+    val route by remember(store) { derivedStateOf { store.playback.route } }
     val matchingVariantId = remember(track?.variants, stream, store.chosen, selection) {
         if (stream == null || track == null) null
         else store.chosen?.takeIf { variant ->
@@ -563,9 +587,9 @@ fun QualityDialog(store: AppStore) {
     val isDark = MochiTheme.colorScheme.isDark
     QualityInfoModalSheet(
         trackTitle = track?.title ?: text(Res.string.player_no_active_track),
-        streamFormat = store.playback.format,
-        outputFormat = store.playback.output,
-        routeLabel = store.playback.route,
+        streamFormat = stream,
+        outputFormat = output,
+        routeLabel = route,
         variants = track?.variants.orEmpty(),
         darkSurface = isDark,
         onSelectVariant = if (canSelect) store::selectVariant else null,

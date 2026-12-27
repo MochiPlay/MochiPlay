@@ -40,7 +40,7 @@ class AndroidPlatform(private val app: Application) : Platform {
     internal val playback = AndroidPlayback(app)
     override val player: PlaybackSession get() = playback
     override val filesDir: String = app.filesDir.absolutePath
-    init { CoverCache.setCacheDir(File(app.filesDir, "covers")) }
+    init { CoverCache.setCacheDir(File(app.filesDir, "covers").absolutePath) }
     private val documents = MusicDocuments(app)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var host: Host? = null

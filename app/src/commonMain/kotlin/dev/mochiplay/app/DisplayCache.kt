@@ -21,7 +21,6 @@ internal interface DisplayStorage {
     suspend fun clear(account: String?)
 }
 
-internal expect fun openDisplayStorage(filesDir: String, provider: String): DisplayStorage
 
 /** A session owns its memory tier. Retired requests must not publish or repopulate a cleared cache. */
 internal class DisplaySession(
@@ -55,7 +54,7 @@ internal class DisplaySession(
         load(DisplayKey(scope, "lyrics", Json.encodeToString(track.ref)), publish,
             persistent = { can(Action.CACHE_LYRICS, track) },
             allowed = { can(Action.LYRICS, track) }) {
-            provider.lyrics?.read(track)?.takeIf { it.text.isNotBlank() }
+            provider.lyrics?.read(track, scope.language)?.takeIf { it.text.isNotBlank() }
         }
     }
 

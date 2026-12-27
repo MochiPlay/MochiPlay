@@ -27,6 +27,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,10 +37,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -72,8 +76,9 @@ import ui.feice.mochi.theme.MochiTheme
 import kotlin.math.roundToLong
 
 /** Tabular-friendly mm:ss or h:mm:ss formatter for player timestamps. */
-fun formatTimeMs(ms: Long): String {
-    val totalSec = (ms.coerceAtLeast(0L) / 1000L)
+fun formatTimeMs(ms: Long): String = formatSeconds(ms.coerceAtLeast(0L) / 1000L)
+
+private fun formatSeconds(totalSec: Long): String {
     val h = totalSec / 3600L
     val m = (totalSec % 3600L) / 60L
     val s = totalSec % 60L
@@ -90,6 +95,19 @@ fun formatTimeMs(ms: Long): String {
 fun formatRemainingTimeMs(positionMs: Long, durationMs: Long): String {
     val rem = (durationMs - positionMs).coerceAtLeast(0L)
     return "-${formatTimeMs(rem)}"
+}
+
+/** Elapsed and remaining seconds can cross their boundaries on different ticks. */
+@Composable
+internal fun playerTimestamp(positionMs: State<Long>, preview: () -> Long?, durationMs: Long? = null): String {
+    val seconds by remember(positionMs, preview, durationMs) {
+        derivedStateOf {
+            val position = preview() ?: positionMs.value
+            val time = if (durationMs == null) position else durationMs - position
+            time.coerceAtLeast(0L) / 1000L
+        }
+    }
+    return if (durationMs == null) formatSeconds(seconds) else "-${formatSeconds(seconds)}"
 }
 
 /** Fallback placeholder cover when caller has no image or art failed to load. */
@@ -131,7 +149,7 @@ fun PlayerGrabHandle(
 /** Keep absolute seeking and a separate timestamp preview; commit to the player only on release. */
 @Composable
 fun PlayerProgressSlider(
-    positionMs: Long,
+    positionMs: State<Long>,
     durationMs: Long,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
@@ -148,10 +166,12 @@ fun PlayerProgressSlider(
     val duration = durationMs.coerceAtLeast(0L)
     fun position(fraction: Float) = (fraction.toDouble() * duration).roundToLong()
     PlayerScrubBar(
-        value = when {
-            isLive -> 1f
-            duration > 0L -> (positionMs.toFloat() / duration).coerceIn(0f, 1f)
-            else -> 0f
+        value = {
+            when {
+                isLive -> 1f
+                duration > 0L -> (positionMs.value.toFloat() / duration).coerceIn(0f, 1f)
+                else -> 0f
+            }
         },
         label = if (isLive) text(Res.string.player_live_no_seek) else text(Res.string.player_progress),
         enabled = enabled && !isLive && duration > 0L,
@@ -171,7 +191,7 @@ fun PlayerProgressSlider(
 /** The timeline and volume share the same thumb-less Mochi track. */
 @Composable
 private fun PlayerScrubBar(
-    value: Float,
+    value: () -> Float,
     label: String,
     enabled: Boolean,
     reduceMotion: Boolean,
@@ -187,11 +207,11 @@ private fun PlayerScrubBar(
 ) {
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     var preview by remember { mutableStateOf<Float?>(null) }
-    val shown = preview ?: value
+    val dragging by remember { derivedStateOf { preview != null } }
     val latestOnChange by rememberUpdatedState(onValueChange)
     val latestOnPreview by rememberUpdatedState(onPreview)
     val barHeight by animateDpAsState(
-        targetValue = if (preview != null) activeHeight else restingHeight,
+        targetValue = if (dragging) activeHeight else restingHeight,
         animationSpec = if (reduceMotion) tween(0) else spring(stiffness = Spring.StiffnessMediumLow)
     )
     val shimmer = if (buffering && !reduceMotion) {
@@ -206,7 +226,7 @@ private fun PlayerScrubBar(
         modifier = modifier.fillMaxWidth().height(28.dp)
             .clearAndSetSemantics {
                 contentDescription = label
-                progressBarRangeInfo = ProgressBarRangeInfo(shown, 0f..1f)
+                progressBarRangeInfo = ProgressBarRangeInfo(preview ?: value(), 0f..1f)
                 if (!enabled) disabled() else setProgress { target ->
                     latestOnChange(target.coerceIn(0f, 1f))
                     true
@@ -244,18 +264,21 @@ private fun PlayerScrubBar(
         // The fill must track the finger exactly; animate the track height separately.
         CompositionLocalProvider(LocalMochiReduceMotion provides true) {
             MochiProgressBar(
-                progress = shown,
+                progress = preview ?: value(),
                 height = barHeight,
-                color = if (preview != null) activeColor.copy(alpha = 1f) else activeColor,
+                color = if (dragging) activeColor.copy(alpha = 1f) else activeColor,
                 trackColor = if (shimmer == null) trackColor else Color.Transparent,
-                modifier = if (shimmer == null) Modifier else Modifier.clip(RoundedCornerShape(50)).drawBehind {
-                    val center = shimmer.value * size.width
-                    drawRect(trackColor)
-                    drawRect(Brush.horizontalGradient(
+                modifier = if (shimmer == null) Modifier else Modifier.clip(RoundedCornerShape(50)).drawWithCache {
+                    val brush = Brush.horizontalGradient(
                         colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.22f), Color.Transparent),
-                        startX = center - size.width * 0.25f,
-                        endX = center + size.width * 0.25f
-                    ))
+                        startX = -size.width * 0.25f,
+                        endX = size.width * 0.25f
+                    )
+                    onDrawBehind {
+                        val center = shimmer.value * size.width
+                        drawRect(trackColor)
+                        translate(left = center) { drawRect(brush, topLeft = Offset(-center, 0f), size = size) }
+                    }
                 }
             )
         }
@@ -320,7 +343,7 @@ internal fun PlayerTimeMetadataRow(
 /** Progress slider paired with Apple Music's centered 3-slot metadata line (elapsed / actual quality or mode / -remaining). */
 @Composable
 fun PlayerProgressSection(
-    positionMs: Long,
+    positionMs: State<Long>,
     durationMs: Long,
     format: AudioFormat?,
     onSeek: (Long) -> Unit,
@@ -336,7 +359,6 @@ fun PlayerProgressSection(
     compact: Boolean = false
 ) {
     var previewMs by remember(resetKey) { mutableStateOf<Long?>(null) }
-    val shownPos = previewMs ?: positionMs
     val timeStyle = TextStyle(
         fontSize = 11.5.sp,
         fontWeight = FontWeight.Medium,
@@ -346,7 +368,7 @@ fun PlayerProgressSection(
 
     Column(modifier = modifier.fillMaxWidth()) {
         PlayerProgressSlider(
-            positionMs = shownPos,
+            positionMs = positionMs,
             durationMs = durationMs,
             onSeek = onSeek,
             enabled = enabled,
@@ -365,7 +387,7 @@ fun PlayerProgressSection(
             modifier = Modifier.height(if (compact) 28.dp else 32.dp),
             leading = {
                 Text(
-                    text = if (isLive) text(Res.string.player_live) else formatTimeMs(shownPos),
+                    text = if (isLive) text(Res.string.player_live) else playerTimestamp(positionMs, { previewMs }),
                     style = timeStyle,
                     maxLines = 1,
                     softWrap = false
@@ -373,7 +395,7 @@ fun PlayerProgressSection(
             },
             trailing = {
                 Text(
-                    text = if (isLive) "" else formatRemainingTimeMs(shownPos, durationMs),
+                    text = if (isLive) "" else playerTimestamp(positionMs, { previewMs }, durationMs),
                     style = timeStyle,
                     maxLines = 1,
                     softWrap = false
@@ -506,7 +528,7 @@ private fun SpringTransportButton(
 /** Live volume with mute and step-up shortcuts. */
 @Composable
 fun PlayerVolumeSlider(
-    volume: Float,
+    volume: State<Float>,
     onVolumeChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
@@ -521,7 +543,6 @@ fun PlayerVolumeSlider(
     preferCompactBar: Boolean = false,
     compact: Boolean = false
 ) {
-    val clamped = volume.coerceIn(0f, 1f)
     val label = text(Res.string.player_volume)
     val effectiveIconColor = if (enabled) iconColor else iconColor.copy(alpha = 0.35f)
     Row(
@@ -539,7 +560,7 @@ fun PlayerVolumeSlider(
             SpeakerLowIcon(color = effectiveIconColor, size = if (preferCompactBar) 14.dp else 17.dp)
         }
         PlayerScrubBar(
-            value = clamped,
+            value = { volume.value.coerceIn(0f, 1f) },
             label = label,
             enabled = enabled,
             reduceMotion = reduceMotion,
@@ -551,7 +572,7 @@ fun PlayerVolumeSlider(
             modifier = Modifier.weight(1f).height(if (preferCompactBar || compact) 24.dp else 36.dp)
         )
         MochiIconButton(
-            onClick = { onVolumeChange((clamped + 0.15f).coerceAtMost(1f)) },
+            onClick = { onVolumeChange((volume.value.coerceIn(0f, 1f) + 0.15f).coerceAtMost(1f)) },
             enabled = enabled,
             size = iconButtonSize,
             style = MochiButtonStyle.Text,
@@ -819,7 +840,10 @@ fun FavoriteStarButton(
         onClick = onClick,
         size = buttonSize,
         style = MochiButtonStyle.Text,
-        modifier = modifier.scale(popScale.value).semantics {
+        modifier = modifier.graphicsLayer {
+            scaleX = popScale.value
+            scaleY = scaleX
+        }.semantics {
             selected = isFavorite
             contentDescription = if (isFavorite) text(Res.string.player_unfavorite) else text(Res.string.player_favorite)
         }

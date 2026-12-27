@@ -10,9 +10,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -67,7 +68,8 @@ data class LyricsDisplayOptions(
     val fontFamily: FontFamily? = null,
     val canToggleTranslation: Boolean = false,
     val canToggleRomanization: Boolean = false,
-    val canAdjustFontSize: Boolean = true
+    val canAdjustFontSize: Boolean = true,
+    val fonts: dev.mochiplay.lyrics.LyricsFonts? = null,
 )
 
 /**
@@ -79,7 +81,7 @@ data class LyricsDisplayOptions(
 @Composable
 fun LyricsPanel(
     state: LyricsUiState,
-    playback: LyricsPlayback,
+    playback: State<LyricsPlayback>,
     palette: PlayerThemePalette,
     displayOptions: LyricsDisplayOptions,
     onSeek: ((Long) -> Unit)?,
@@ -160,20 +162,20 @@ fun LyricsPanel(
                                 .weight(1f)
                                 .fillMaxWidth()
                                 .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                                .drawWithContent {
-                                    drawContent()
-                                    drawRect(
-                                        brush = Brush.verticalGradient(
-                                            0.0f to Color.Transparent,
-                                            0.06f to Color.Black,
-                                            0.86f to Color.Black,
-                                            1.0f to Color.Transparent
-                                        ),
-                                        blendMode = BlendMode.DstIn
+                                .drawWithCache {
+                                    val mask = Brush.verticalGradient(
+                                        0f to Color.Transparent,
+                                        0.06f to Color.Black,
+                                        0.86f to Color.Black,
+                                        1f to Color.Transparent
                                     )
+                                    onDrawWithContent {
+                                        drawContent()
+                                        drawRect(mask, blendMode = BlendMode.DstIn)
+                                    }
                                 }
                         ) {
-                            LyricsView(
+                            SyncedLyrics(
                                 document = state.document,
                                 playback = playback,
                                 onSeek = onSeek,
@@ -183,13 +185,12 @@ fun LyricsPanel(
                                     showRomanization = displayOptions.showRomanization,
                                     fontSize = displayOptions.fontSize,
                                     fontFamily = displayOptions.fontFamily ?: FontFamily.SansSerif,
+                                    fonts = displayOptions.fonts,
                                     color = palette.onBackground,
                                     reduceMotion = reduceMotion,
                                     highContrast = highContrast
                                 ),
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(horizontal = horizontalPadding)
+                                modifier = Modifier.fillMaxSize().padding(horizontal = horizontalPadding)
                             )
                         }
 
@@ -244,6 +245,20 @@ fun LyricsPanel(
             )
         }
     }
+}
+
+// Only the lyrics renderer subscribes to position samples, not the panel or its chips.
+@Composable
+private fun SyncedLyrics(
+    document: LyricsDocument,
+    playback: State<LyricsPlayback>,
+    onSeek: ((Long) -> Unit)?,
+    onLongPress: ((LyricsLine) -> Unit)?,
+    style: LyricsStyle,
+    modifier: Modifier
+) {
+    LyricsView(document = document, playback = playback.value, onSeek = onSeek,
+        onLongPress = onLongPress, style = style, modifier = modifier)
 }
 
 @Composable

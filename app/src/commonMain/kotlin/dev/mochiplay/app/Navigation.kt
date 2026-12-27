@@ -150,9 +150,3 @@ open class Navigation {
     fun quality() { dialog = DialogId.QUALITY }
     fun output() { dialog = DialogId.OUTPUT }
 }
-
-internal expect class Preferences(dir: String) {
-    fun get(key: String): String?
-    fun set(key: String, value: String?)
-    fun removeScope(prefix: String)
-}

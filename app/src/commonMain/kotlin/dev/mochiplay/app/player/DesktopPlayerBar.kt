@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,9 +50,9 @@ import ui.feice.mochi.theme.MochiTheme
 fun DesktopPlayerBar(
     track: Track?,
     playing: Boolean,
-    positionMs: Long,
+    positionMs: State<Long>,
     durationMs: Long,
-    volume: Float,
+    volume: State<Float>,
     streamFormat: AudioFormat?,
     onPlayPause: () -> Unit,
     onPrevious: () -> Unit,
@@ -89,7 +90,6 @@ fun DesktopPlayerBar(
     val isLive = track?.live == true
 
     var previewMs by remember(track?.ref) { mutableStateOf<Long?>(null) }
-    val shownPos = previewMs ?: positionMs
 
     Box(
         modifier = modifier
@@ -323,7 +323,7 @@ fun DesktopPlayerBar(
                         }
 
                         PlayerProgressSlider(
-                            positionMs = shownPos,
+                            positionMs = positionMs,
                             durationMs = durationMs,
                             onSeek = onSeek,
                             enabled = track != null && canSeek,
@@ -349,7 +349,7 @@ fun DesktopPlayerBar(
                             modifier = Modifier.height(24.dp),
                             leading = {
                                 Text(
-                                    text = if (isLive) text(Res.string.player_live) else formatTimeMs(shownPos),
+                                    text = if (isLive) text(Res.string.player_live) else playerTimestamp(positionMs, { previewMs }),
                                     style = timeStyle,
                                     maxLines = 1,
                                     softWrap = false
@@ -357,7 +357,7 @@ fun DesktopPlayerBar(
                             },
                             trailing = {
                                 Text(
-                                    text = if (isLive || track == null) "" else formatRemainingTimeMs(shownPos, durationMs),
+                                    text = if (isLive || track == null) "" else playerTimestamp(positionMs, { previewMs }, durationMs),
                                     style = timeStyle,
                                     maxLines = 1,
                                     softWrap = false

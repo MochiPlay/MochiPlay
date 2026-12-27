@@ -6,7 +6,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -34,6 +33,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -44,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.mochiplay.i18n.*
@@ -68,7 +72,7 @@ fun MiniPlayerBar(
     darkTheme: Boolean = MochiTheme.colorScheme.isDark,
     highContrast: Boolean = false,
     reduceMotion: Boolean = false,
-    progressFraction: Float? = null,
+    progressFraction: (() -> Float)? = null,
     surfaceModifier: Modifier = Modifier,
     artworkContent: @Composable (Track, Dp, Modifier) -> Unit = { t, r, m -> DefaultArtworkPlaceholder(t, r, m) }
 ) {
@@ -242,16 +246,18 @@ fun MiniPlayerBar(
                     }
                 }
 
-                // Ultra-thin optional progress hairline tucked cleanly at bottom edge
-                if (progressFraction != null && progressFraction in 0f..1f && progressFraction > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(horizontal = 24.dp)
-                            .fillMaxWidth(progressFraction)
-                            .height(1.5.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(colors.primary.copy(alpha = if (colors.glass) 0.34f else 0.28f))
+                // Keep a fixed footprint: a clock tick only redraws the hairline, never the glass bar's layout.
+                if (progressFraction != null) {
+                    val color = colors.primary.copy(alpha = if (colors.glass) 0.34f else 0.28f)
+                    Spacer(
+                        Modifier.align(Alignment.BottomStart).padding(horizontal = 24.dp).fillMaxWidth().height(1.5.dp)
+                            .drawBehind {
+                                val width = size.width * progressFraction().coerceIn(0f, 1f)
+                                if (width > 0f) {
+                                    val left = if (layoutDirection == LayoutDirection.Rtl) size.width - width else 0f
+                                    drawRoundRect(color, Offset(left, 0f), Size(width, size.height), CornerRadius(size.height / 2f))
+                                }
+                            }
                     )
                 }
             }

@@ -9,6 +9,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.mochiplay.app.LocalWindowChrome
+import dev.mochiplay.app.windowDragArea
 import ui.feice.mochi.effect.glass.LocalMochiBackdrop
 import ui.feice.mochi.effect.glass.MochiBackdrop
 import ui.feice.mochi.effect.glass.mochiBackdropSource
@@ -73,6 +75,7 @@ internal fun GlassTopBarScaffold(
                     .fillMaxWidth()
                     .padding(top = statusTop),
             ) {
+                val chrome = LocalWindowChrome.current
                 if (showTopRow) {
                     Box(
                         Modifier
@@ -85,10 +88,14 @@ internal fun GlassTopBarScaffold(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (leading != null) leading()
-                            Spacer(Modifier.weight(1f))
+                            Spacer(Modifier.weight(1f).fillMaxHeight().windowDragArea())
                             trailing()
+                            if (chrome != null) Spacer(Modifier.width(chrome.controlsInset + 20.dp - edge))
                         }
                     }
+                }
+                if (!showTopRow && floatingBottom == null && chrome != null) {
+                    Spacer(Modifier.fillMaxWidth().height(barHeight).windowDragArea())
                 }
                 if (floatingBottom != null) {
                     floatingBottom()

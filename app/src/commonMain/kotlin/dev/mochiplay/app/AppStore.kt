@@ -282,6 +282,7 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
         catch (e: Exception) { toast(e.message ?: text(Res.string.app_failed)) }
     }
     internal fun refreshSession() {
+        saveVolume()
         if (consent) rememberPlayback()
         generation++
         jobs.cancel(); jobs = SupervisorJob(scope.coroutineContext.job)
@@ -549,12 +550,32 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
             !ended -> toast(text(Res.string.app_last_song))
         }
     }
-    fun seek(ms: Long) { if (can(Action.SEEK,current)) { seekSerial++; session.seek(ms.coerceIn(0,playback.durationMs.coerceAtLeast(0))) } }
+    fun seek(ms: Long) {
+        if (!can(Action.SEEK, current)) return
+        val duration = playback.durationMs.takeIf { it > 0 } ?: current?.durationMs?.takeIf { it > 0 }
+        seekSerial++
+        session.seek(ms.coerceIn(0L, duration ?: Long.MAX_VALUE))
+    }
+    private var pendingVolume: Float? = null
+    private var volumeSave: Job? = null
+
     fun volume(value: Float) {
         val clamped = value.coerceIn(0f, 1f)
-        prefs.set("volume", clamped.toString())
         playback = playback.copy(volume = clamped)
         session.volume(clamped)
+        // A drag produces a stream of pointer samples; persist only the settled value.
+        pendingVolume = clamped
+        volumeSave?.cancel()
+        volumeSave = scope.launch {
+            delay(250)
+            saveVolume()
+        }
+    }
+
+    private fun saveVolume() {
+        val value = pendingVolume ?: return
+        prefs.set("volume", value.toString())
+        pendingVolume = null
     }
     fun cycleRepeat() { if (can(Action.REPEAT,current)) { repeatMode = (repeatMode+1)%3; if (repeatMode>0) autoplay=false } }
     fun toggleAutoplay() { if (can(Action.AUTOPLAY)) { autoplay = !autoplay; if (autoplay) repeatMode = 0 } }
@@ -703,6 +724,7 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
         value.toLongOrNull()?.let { minutes -> sleepJob = runAction { delay(minutes*60000); session.pause(); sleepTarget = "" } }
     }
     fun close() {
+        saveVolume()
         rememberPlayback(); scope.cancel(); downloads.close(); session.release()
         if (session !== platform.player) platform.player.release()
     }

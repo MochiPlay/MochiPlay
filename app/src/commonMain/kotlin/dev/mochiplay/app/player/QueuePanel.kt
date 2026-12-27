@@ -34,7 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -68,7 +68,8 @@ enum class RepeatMode { OFF, ALL, ONE }
 data class QueueItem(
     val uid: String,
     val track: Track,
-    val isAutoplay: Boolean = false
+    val isAutoplay: Boolean = false,
+    val queueIndex: Int? = null
 )
 
 /** Capability-gated mode flags derived from the active Provider & current track. */
@@ -127,7 +128,7 @@ fun QueuePanel(
     var draggedIndex by remember { mutableIntStateOf(-1) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
 
-    val latestQueue by rememberUpdatedState(queue)
+    val latestLastIndex by rememberUpdatedState(queue.lastIndex)
     val latestOnMove by rememberUpdatedState(onMove)
 
     val showAnyPill = capabilities.canShuffle || capabilities.canRepeat || capabilities.canAutoplay || capabilities.canCrossfade
@@ -205,17 +206,17 @@ fun QueuePanel(
                 .weight(1f)
                 .fillMaxWidth()
                 .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                .drawWithContent {
-                    drawContent()
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0.0f to Color.Transparent,
-                            0.04f to Color.Black,
-                            0.92f to Color.Black,
-                            1.0f to Color.Transparent
-                        ),
-                        blendMode = BlendMode.DstIn
+                .drawWithCache {
+                    val mask = Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.04f to Color.Black,
+                        0.92f to Color.Black,
+                        1f to Color.Transparent
                     )
+                    onDrawWithContent {
+                        drawContent()
+                        drawRect(mask, blendMode = BlendMode.DstIn)
+                    }
                 }
         ) {
             LazyColumn(
@@ -329,12 +330,13 @@ fun QueuePanel(
                     }
                 } else {
                     itemsIndexed(queue, key = { _, it -> "q_${it.uid}" }) { index, item ->
+                        val currentIndex by rememberUpdatedState(index)
                         val isDragging = draggedIndex == index
                         val dragModifier = if (capabilities.canReorder) {
                             Modifier.pointerInput(item.uid) {
                                 detectVerticalDragGestures(
                                     onDragStart = {
-                                        draggedIndex = latestQueue.indexOfFirst { it.uid == item.uid }
+                                        draggedIndex = currentIndex
                                         dragOffsetY = 0f
                                     },
                                     onDragEnd = {
@@ -347,11 +349,11 @@ fun QueuePanel(
                                     },
                                     onVerticalDrag = { change, dragAmount ->
                                         change.consume()
-                                        if (draggedIndex < 0) return@detectVerticalDragGestures
+                                        if (draggedIndex !in 0..latestLastIndex) return@detectVerticalDragGestures
                                         dragOffsetY += dragAmount
                                         val deltaSlots = (dragOffsetY / rowHeightPx).toInt()
                                         if (deltaSlots != 0) {
-                                            val target = (draggedIndex + deltaSlots).coerceIn(0, latestQueue.lastIndex)
+                                            val target = (draggedIndex + deltaSlots).coerceIn(0, latestLastIndex)
                                             if (target != draggedIndex) {
                                                 latestOnMove(draggedIndex, target)
                                                 dragOffsetY -= (target - draggedIndex) * rowHeightPx

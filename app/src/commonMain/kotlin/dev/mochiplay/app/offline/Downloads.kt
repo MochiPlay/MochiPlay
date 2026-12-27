@@ -88,8 +88,6 @@ internal interface DownloadDisk {
     fun finish(entry: Entry, extension: String): SavedFile
 }
 
-internal expect fun openDisk(root: String, owner: String): DownloadDisk
-internal expect fun downloadId(): String
 internal expect val downloadDispatcher: CoroutineDispatcher
 internal expect fun <T> locked(monitor: Any, action: () -> T): T
 

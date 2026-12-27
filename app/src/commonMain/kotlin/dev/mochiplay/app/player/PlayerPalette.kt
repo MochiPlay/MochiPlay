@@ -9,19 +9,21 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import kotlin.math.PI
 import kotlin.math.abs
@@ -469,21 +471,14 @@ fun PlayerDynamicBackground(
     val top by animateColorAsState(palette.topColor, tween(520))
     val mid by animateColorAsState(palette.midColor, tween(520))
     val bot by animateColorAsState(palette.bottomColor, tween(520))
-    val orbA by animateColorAsState(palette.orbA, tween(680))
-    val orbB by animateColorAsState(palette.orbB, tween(680))
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(
-                brush = Brush.verticalGradient(
-                    0.0f to top,
-                    0.48f to mid,
-                    1.0f to bot
-                )
-            )
-    ) {
+    Box(modifier = modifier.fillMaxSize().drawWithCache {
+        val gradient = Brush.verticalGradient(0f to top, 0.48f to mid, 1f to bot)
+        onDrawBehind { drawRect(gradient) }
+    }) {
         if (animateOrbs && !highContrast) {
+            val orbA by animateColorAsState(palette.orbA, tween(680))
+            val orbB by animateColorAsState(palette.orbB, tween(680))
             val infinite = rememberInfiniteTransition()
             val phase by infinite.animateFloat(
                 initialValue = 0f,
@@ -493,32 +488,30 @@ fun PlayerDynamicBackground(
                     repeatMode = RepeatMode.Restart
                 )
             )
-            Canvas(modifier = Modifier.fillMaxSize()) {
+            // Keep gradients in local coordinates. Only their translation changes during the 18 s loop.
+            Spacer(Modifier.fillMaxSize().graphicsLayer().drawWithCache {
                 val w = size.width
                 val h = size.height
                 val r1 = maxOf(w, h) * 0.62f
                 val r2 = maxOf(w, h) * 0.54f
-                val c1 = Offset(w * (0.28f + 0.16f * cos(phase)), h * (0.24f + 0.10f * sin(phase)))
-                val c2 = Offset(w * (0.76f - 0.18f * sin(phase)), h * (0.64f + 0.12f * cos(phase)))
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(orbA.copy(alpha = 0.34f), Color.Transparent),
-                        center = c1,
-                        radius = r1
-                    ),
-                    center = c1,
-                    radius = r1
+                val first = Brush.radialGradient(
+                    listOf(orbA.copy(alpha = 0.34f), Color.Transparent), center = Offset.Zero, radius = r1
                 )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(orbB.copy(alpha = 0.28f), Color.Transparent),
-                        center = c2,
-                        radius = r2
-                    ),
-                    center = c2,
-                    radius = r2
+                val second = Brush.radialGradient(
+                    listOf(orbB.copy(alpha = 0.28f), Color.Transparent), center = Offset.Zero, radius = r2
                 )
-            }
+                onDrawBehind {
+                    val angle = phase
+                    val x = cos(angle)
+                    val y = sin(angle)
+                    translate(w * (0.28f + 0.16f * x), h * (0.24f + 0.10f * y)) {
+                        drawCircle(first, radius = r1, center = Offset.Zero)
+                    }
+                    translate(w * (0.76f - 0.18f * y), h * (0.64f + 0.12f * x)) {
+                        drawCircle(second, radius = r2, center = Offset.Zero)
+                    }
+                }
+            })
         }
         content()
     }
