@@ -17,6 +17,19 @@ import javax.net.ssl.X509TrustManager
 import kotlinx.coroutines.*
 import kotlin.coroutines.resumeWithException
 
+// Serialize budget checks with allocations so concurrent large responses do not all spend
+// the same headroom. Keep space for the UI and the caller's parsing work on small heaps.
+private val responseMemory = Any()
+internal actual fun allocateResponseBuffer(size: Int): ByteArray = synchronized(responseMemory) {
+    val heap = Runtime.getRuntime()
+    val remaining = heap.maxMemory() - (heap.totalMemory() - heap.freeMemory())
+    val reserve = minOf(heap.maxMemory() / 8, 32L shl 20)
+    if (size >= 64 * 1024 && remaining < size.toLong() + reserve) {
+        throw AmHttpException(0, "<URL>", "Not enough memory to buffer HTTP response", nonRetryable = true)
+    }
+    ByteArray(size)
+}
+
 class HttpUrlConnectionClient(
     private val cookieJar: CookieJar? = null,
     private val redirectValidator: ((from: String, to: String) -> Unit)? = null,
@@ -73,7 +86,9 @@ class HttpUrlConnectionClient(
                 try {
                     val response = perform(request, call)
                     val result = if (stream) response else try {
-                        AmResponse(response.statusCode, response.statusMessage, response.headers, response.url, response.readAllBytes())
+                        val body = if (request.method.equals("HEAD", true) || response.statusCode in 100..199 ||
+                            response.statusCode == 204 || response.statusCode == 304) ByteArray(0) else response.readAllBytes()
+                        AmResponse(response.statusCode, response.statusMessage, response.headers, response.url, body)
                     } finally { response.close() }
                     continuation.resume(result) { _, abandoned, _ -> abandoned.close() }
                 } catch (e: Throwable) {

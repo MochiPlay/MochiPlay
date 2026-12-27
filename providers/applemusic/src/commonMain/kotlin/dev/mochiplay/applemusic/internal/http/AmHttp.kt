@@ -62,6 +62,8 @@ data class AmRequest(
     }
 }
 
+internal expect fun allocateResponseBuffer(size: Int): ByteArray
+
 /** HTTP response carrying either buffered bytes or a streaming reader (caller closes stream). */
 class AmResponse(
     val statusCode: Int,
@@ -82,22 +84,52 @@ class AmResponse(
 
     fun bodyString(): String = body.decodeToString()
 
-    fun readAllBytes(): ByteArray {
-        val reader = readChunk ?: return body
-        val out = ArrayList<ByteArray>()
-        var total = 0
-        val buf = ByteArray(16 * 1024)
-        while (true) {
-            val n = reader(buf, 0, buf.size)
-            if (n <= 0) break
-            out.add(buf.copyOf(n))
-            total += n
+    fun readAllBytes(): ByteArray = readBounded(64 shl 20)
+
+    internal fun readBounded(maxBytes: Int): ByteArray {
+        val reader = readChunk ?: return body.also { require(it.size <= maxBytes) { "HTTP response too large" } }
+        val length = header("Content-Length")?.toLongOrNull()?.takeIf {
+            it >= 0 && header("Transfer-Encoding") == null && header("Content-Encoding").let { enc ->
+                enc == null || enc.equals("identity", true)
+            }
         }
-        val result = ByteArray(total)
-        var pos = 0
-        for (chunk in out) {
-            chunk.copyInto(result, pos)
-            pos += chunk.size
+        if (length != null) {
+            require(length <= maxBytes) { "HTTP response too large" }
+            val result = allocateResponseBuffer(length.toInt())
+            var offset = 0
+            while (offset < result.size) {
+                val n = reader(result, offset, minOf(result.size - offset, 64 * 1024))
+                if (n <= 0) throw AmHttpException(0, "<URL>", "Incomplete HTTP response")
+                offset += n
+            }
+            require(reader(ByteArray(1), 0, 1) <= 0) { "HTTP response exceeds declared length" }
+            return result
+        }
+
+        // Unknown length: fill pages, not one array per socket read. Never grow a contiguous
+        // buffer geometrically or read more than one byte past the caller's budget.
+        val pages = ArrayList<ByteArray>()
+        var used = 0
+        while (used < maxBytes) {
+            val page = allocateResponseBuffer(minOf(maxBytes - used, 64 * 1024))
+            var offset = 0
+            while (offset < page.size) {
+                val n = reader(page, offset, page.size - offset)
+                if (n <= 0) break
+                offset += n
+            }
+            if (offset > 0) pages.add(page)
+            used += offset
+            if (offset < page.size) break
+        }
+        if (used == maxBytes) require(reader(ByteArray(1), 0, 1) <= 0) { "HTTP response too large" }
+        if (pages.size == 1 && pages.first().size == used) return pages.first()
+        val result = allocateResponseBuffer(used)
+        var offset = 0
+        for (page in pages) {
+            val count = minOf(page.size, used - offset)
+            page.copyInto(result, offset, 0, count)
+            offset += count
         }
         return result
     }

@@ -187,16 +187,4 @@ class AmpClient(internal val config: AmpConfig) {
     }
 }
 
-internal fun AmResponse.boundedBody(maxBytes: Int = 64 shl 20): ByteArray {
-    val reader = readChunk ?: return body.also { require(it.size <= maxBytes) { "HTTP response too large" } }
-    var buffer = ByteArray(8192)
-    var used = 0
-    while (used <= maxBytes) {
-        if (used == buffer.size) buffer = buffer.copyOf(minOf(maxBytes + 1, buffer.size * 2))
-        val count = reader(buffer, used, buffer.size - used)
-        if (count < 0) return buffer.copyOf(used)
-        check(count > 0) { "Empty stream read" }
-        used += count
-    }
-    throw IllegalArgumentException("HTTP response too large")
-}
+internal fun AmResponse.boundedBody(maxBytes: Int = 64 shl 20): ByteArray = readBounded(maxBytes)

@@ -107,7 +107,8 @@ class SegmentedDownloader(
                     if (!resp.isSuccessful) {
                         throw AmHttpException(resp.statusCode, safeUrl, "CDN range fetch HTTP ${resp.statusCode}")
                     }
-                    return withContext(Dispatchers.Default) { resp.readAllBytes() }
+                    val limit = (endInclusive - start + 1).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+                    return withContext(Dispatchers.Default) { resp.readBounded(limit) }
                 } finally {
                     resp.close()
                 }
@@ -148,14 +149,25 @@ class SegmentedDownloader(
             val getResp = http.executeStream(
                 AmRequest("GET", safeUrl, headers, options = currentRequestOptions().copy(followRedirects = true)),
             )
-            val full = try {
+            try {
                 if (!getResp.isSuccessful) throw AmHttpException(getResp.statusCode, safeUrl, "CDN GET HTTP ${getResp.statusCode}")
-                withContext(Dispatchers.Default) { getResp.readAllBytes() }
+                val reader = getResp.readChunk
+                if (reader == null) {
+                    onChunk(0L, getResp.body)
+                    offset = getResp.body.size.toLong()
+                } else {
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = withContext(Dispatchers.Default) { reader(buffer, 0, buffer.size) }
+                        if (count <= 0) break
+                        onChunk(offset, buffer.copyOf(count))
+                        offset += count
+                    }
+                }
             } finally {
                 getResp.close()
             }
-            onChunk(0L, full)
-            return TransferCheckpoint(safeUrl, full.size.toLong(), full.size.toLong(), etag, lastMod)
+            return TransferCheckpoint(safeUrl, offset, offset, etag, lastMod)
         }
         val step = options.chunkSizeBytes.coerceAtLeast(64L * 1024L)
         while (offset < total) {
