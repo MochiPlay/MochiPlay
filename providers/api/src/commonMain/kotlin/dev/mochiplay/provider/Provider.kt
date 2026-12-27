@@ -104,7 +104,10 @@ interface PlaybackService {
     val session: PlaybackSession? get() = null
     suspend fun resolve(track: Track, variant: AudioVariant?): PlayTarget
 }
-fun interface LyricsService { suspend fun read(track: Track): LyricsData? }
+fun interface LyricsService {
+    suspend fun read(track: Track): LyricsData?
+    suspend fun read(track: Track, language: String): LyricsData? = read(track)
+}
 fun interface ImportService { suspend fun add(files: List<ImportedFile>) }
 /** Source authorizes access separately from streaming. File and HTTP transfers are both supported. */
 fun interface OfflineService { suspend fun source(track: Track, variant: AudioVariant): String }

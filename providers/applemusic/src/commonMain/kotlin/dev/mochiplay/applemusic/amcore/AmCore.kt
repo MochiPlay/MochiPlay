@@ -47,14 +47,14 @@ class M3u8Cache(
     private data class Entry(val body: String, val expiresAtMs: Long)
 
     private val lock = Mutex()
-    private val entries = LinkedHashMap<String, Entry>(maxEntries, 0.75f, true)
+    private val entries = LinkedHashMap<String, Entry>()
 
     suspend fun get(key: String): String? = lock.withLock {
-        val e = entries[key] ?: return@withLock null
+        val e = entries.remove(key) ?: return@withLock null
         if (Clock.System.now().toEpochMilliseconds() >= e.expiresAtMs) {
-            entries.remove(key)
             return@withLock null
         }
+        entries[key] = e
         e.body
     }
 

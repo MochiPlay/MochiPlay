@@ -1,4 +1,6 @@
 package dev.mochiplay.applemusic.fairplay
+import dev.mochiplay.applemusic.internal.platform.amSynchronized
+import dev.mochiplay.applemusic.internal.platform.AmLock
 
 /**
  * Pluggable interface for an officially authorized FairPlay / DRM license runtime
@@ -72,25 +74,25 @@ interface FairPlayLeaseStore {
  * In-memory lease metadata store tracking authorized license expirations and renewal windows.
  */
 class InMemoryFairPlayLeaseStore : FairPlayLeaseStore {
-    private val lock = Any()
+    private val lock = AmLock()
     private val entries = LinkedHashMap<String, FairPlayLicenseInfo>()
 
     private fun key(accountId: String, keyUri: String): String = "$accountId\u0000$keyUri"
 
     override suspend fun get(accountId: String, keyUri: String): FairPlayLicenseInfo? =
-        synchronized(lock) { entries[key(accountId, keyUri)] }
+        amSynchronized(lock) { entries[key(accountId, keyUri)] }
 
     override suspend fun put(info: FairPlayLicenseInfo) {
-        synchronized(lock) { entries[key(info.accountId, info.keyUri)] = info }
+        amSynchronized(lock) { entries[key(info.accountId, info.keyUri)] = info }
     }
 
     override suspend fun remove(accountId: String, keyUri: String) {
-        synchronized(lock) { entries.remove(key(accountId, keyUri)) }
+        amSynchronized(lock) { entries.remove(key(accountId, keyUri)) }
     }
 
     override suspend fun clearAccount(accountId: String) {
         val prefix = "$accountId\u0000"
-        synchronized(lock) {
+        amSynchronized(lock) {
             entries.keys.removeAll { it.startsWith(prefix) }
         }
     }

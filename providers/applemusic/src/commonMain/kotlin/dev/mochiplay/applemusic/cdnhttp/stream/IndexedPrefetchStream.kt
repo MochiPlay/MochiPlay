@@ -18,7 +18,7 @@ class IndexedPrefetchStream(
     private val headers: Map<String, String> = emptyMap(),
 ) {
     private val lock = Mutex()
-    private val cache = LinkedHashMap<Long, ByteArray>(maxCachedChunks, 0.75f, true)
+    private val cache = LinkedHashMap<Long, ByteArray>()
 
     suspend fun read(offset: Long, length: Int): ByteArray {
         if (offset < 0L || length <= 0 || (totalBytes > 0L && offset >= totalBytes)) return ByteArray(0)
@@ -48,7 +48,10 @@ class IndexedPrefetchStream(
 
     private suspend fun loadChunk(index: Long, start: Long): ByteArray {
         lock.withLock {
-            cache[index]?.let { return it }
+            cache.remove(index)?.let {
+                cache[index] = it
+                return it
+            }
         }
         val end = if (totalBytes > 0L) minOf(start + chunkSize - 1L, totalBytes - 1L) else start + chunkSize - 1L
         val data = downloader.fetchRange(url, start, end, headers)
