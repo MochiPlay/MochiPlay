@@ -28,7 +28,7 @@ internal fun Browser.EventShelf(events: List<Concert>) {
 
 @Composable
 private fun Browser.EventCard(event: Concert) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).browseClick { app.go(PageId.EVENT, event.id) }) {
+    Column(Modifier.fillMaxWidth().refreshItem(event).clip(RoundedCornerShape(10.dp)).browseClick { app.go(PageId.EVENT, event.id) }) {
         Art(index.artist(event.artist)?.cover ?: event.cover, Modifier.fillMaxWidth().aspectRatio(1.85f), 10.dp)
         Label(event.date, Modifier.padding(top = 9.dp), 14, accent, FontWeight.SemiBold)
         Label(event.artist, Modifier.padding(top = 2.dp), size = 19, weight = FontWeight.Bold, lines = 2)

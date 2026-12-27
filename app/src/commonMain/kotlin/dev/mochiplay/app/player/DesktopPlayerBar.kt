@@ -168,37 +168,31 @@ fun DesktopPlayerBar(
                         horizontalArrangement = Arrangement.spacedBy(if (showExpandButton) 8.dp else 6.dp)
                     ) {
                         if (track != null) {
-                            Box(
-                                modifier = Modifier
-                                    .size(coverSize)
-                                    .clip(RoundedCornerShape(coverRadius))
-                                    .clickable(role = Role.Button, onClick = onExpand)
-                                    .semantics { contentDescription = text(Res.string.player_expand) }
-                            ) {
-                                artworkContent(track, coverRadius, Modifier.size(coverSize))
-                            }
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clickable(role = Role.Button, onClick = onExpand),
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                Text(
-                                    text = track.title,
-                                    color = primaryColor,
-                                    style = MochiTheme.textStyles.subhead.copy(
-                                        fontSize = 13.5.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold
-                                    ),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = track.artist,
-                                    color = mutedColor,
-                                    style = MochiTheme.textStyles.footnote.copy(fontSize = 12.sp, lineHeight = 16.sp),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                            TrackTransition(track, reduceMotion, Modifier.weight(1f)
+                                .clickable(role = Role.Button, onClick = onExpand)
+                                .semantics { contentDescription = text(Res.string.player_expand) }) { item ->
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(if (showExpandButton) 8.dp else 6.dp)) {
+                                    artworkContent(item, coverRadius, Modifier.size(coverSize).clip(RoundedCornerShape(coverRadius)))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.title,
+                                            color = primaryColor,
+                                            style = MochiTheme.textStyles.subhead.copy(
+                                                fontSize = 13.5.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = item.artist,
+                                            color = mutedColor,
+                                            style = MochiTheme.textStyles.footnote.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
                             if (showFavorite && onToggleFavorite != null) {
                                 FavoriteStarButton(

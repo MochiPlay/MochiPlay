@@ -1,27 +1,31 @@
 package dev.mochiplay.app
 
-import androidx.compose.animation.*
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Brush
+import ui.feice.mochi.anim.mochiReduceMotion
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.*
 import ui.feice.mochi.theme.MochiTheme
 import ui.feice.mochi.theme.ColorSchemeMode
+import ui.feice.mochi.theme.LocalTextStyle
 import ui.feice.mochi.theme.ThemeController
 import ui.feice.mochi.theme.MochiMaterials
+import ui.feice.mochi.theme.MochiTextStyles
+import ui.feice.mochi.theme.defaultTextStyles
 import ui.feice.mochi.theme.mochiGlassMaterials
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.*
+import dev.mochiplay.app.browse.BrowseRefresh
 import dev.mochiplay.app.browse.BrowseScreen
 import dev.mochiplay.app.lists.ListsScreen
 import dev.mochiplay.app.offline.DownloadsScreen
@@ -51,6 +55,7 @@ import ui.feice.mochi.basic.Text as MochiText
 import ui.feice.mochi.effect.glass.*
 import ui.feice.mochi.effect.mask.mochiScrollFadeMask
 import dev.mochiplay.i18n.*
+import kotlinx.coroutines.flow.first
 import org.jetbrains.compose.resources.stringResource
 
 @Composable
@@ -58,21 +63,37 @@ fun MochiPlayApp(store: AppStore, titleBar: (@Composable () -> Unit)? = null) {
     ProvideLanguage {
         // Preserve scroll, focus, and open sheets when changing theme families.
         val bar by rememberUpdatedState(titleBar)
+        // Present an interactive first frame before compiling the backdrop shaders on Android.
+        val windowInfo = LocalWindowInfo.current
+        var backdropReady by remember { mutableStateOf(titleBar != null || windowInfo.isWindowFocused) }
+        if (!backdropReady) LaunchedEffect(windowInfo) {
+            snapshotFlow { windowInfo.isWindowFocused }.first { it }
+            withFrameNanos { }
+            backdropReady = true
+        }
+        val glassEnabled by rememberUpdatedState(backdropReady && store.glassEnabled)
         val window = remember(store) {
             movableContentOf {
                 val buttons = when {
-                    store.glassEnabled -> store.buttonStyle
+                    glassEnabled -> store.buttonStyle
                     store.buttonStyle == ButtonStyle.GLASS -> ButtonStyle.TONAL
                     store.buttonStyle == ButtonStyle.TINTED -> ButtonStyle.FILLED
                     else -> store.buttonStyle
                 }
+                val appFontFamily = store.lyricsFontFamily
+                val baseTextStyle = LocalTextStyle.current
+                val effectiveTextStyle = remember(baseTextStyle, appFontFamily) {
+                    if (appFontFamily != null) baseTextStyle.copy(fontFamily = appFontFamily) else baseTextStyle
+                }
                 CompositionLocalProvider(
                     LocalButtonStyle provides buttons,
-                    LocalMochiReduceMotion provides if (store.reduceMotion) true else null
+                    LocalCoverNetwork provides !store.displayOffline,
+                    LocalMochiReduceMotion provides if (store.reduceMotion) true else null,
+                    LocalTextStyle provides effectiveTextStyle
                 ) {
                     Column(Modifier.fillMaxSize().background(MochiTheme.colorScheme.background)) {
                         bar?.invoke()
-                        MochiNavHost(rememberMochiNavigator("music"), windowGlass = store.glassEnabled) {
+                        MochiNavHost(rememberMochiNavigator("music"), windowGlass = glassEnabled) {
                             MochiPageMenuHost { MusicWindow(store) }
                         }
                     }
@@ -80,6 +101,14 @@ fun MochiPlayApp(store: AppStore, titleBar: (@Composable () -> Unit)? = null) {
             }
         }
         val dark = when (store.theme) { "light" -> false; "dark" -> true; else -> isSystemInDarkTheme() }
+        val glassMaterial = remember(store.glassStyle, dark) {
+            val fallback = if (dark) androidx.compose.ui.graphics.Color(0xCC1C1C1E) else androidx.compose.ui.graphics.Color(0xD8F8F8FA)
+            store.glassStyle.material.copy(fallback = fallback)
+        }
+        val appFontFamily = store.lyricsFontFamily
+        val appTextStyles = remember(appFontFamily) {
+            defaultTextStyles().withFontFamily(appFontFamily)
+        }
         when (store.themeStyle) {
             ThemeStyle.MOCHI -> {
                 val controller = remember(dark, store.highContrast) {
@@ -88,15 +117,49 @@ fun MochiPlayApp(store: AppStore, titleBar: (@Composable () -> Unit)? = null) {
                         contrastLevel = if (store.highContrast) 1.0 else 0.0
                     )
                 }
-                val materials = if (store.glassEnabled) mochiGlassMaterials(store.glassStyle.material)
-                    else MochiMaterials(scrollEdge = null)
-                MochiTheme(controller = controller, materials = materials, content = window)
+                val materials = if (glassEnabled) mochiGlassMaterials(glassMaterial, scrollEdge = null)
+                else MochiMaterials(scrollEdge = null)
+                MochiTheme(controller = controller, textStyles = appTextStyles, materials = materials, content = window)
             }
-            ThemeStyle.IOS -> MochiIosTheme(isDark = dark, highContrast = store.highContrast,
-                glass = store.glassEnabled, blur = store.glassEnabled,
-                glassMaterial = store.glassStyle.material, content = window)
+            ThemeStyle.IOS -> {
+                val baseMaterials = if (glassEnabled) {
+                    ui.feice.mochi.ios.iosMaterials(true, true, glassMaterial).copy(scrollEdge = null)
+                } else {
+                    ui.feice.mochi.ios.iosMaterials(false, false, glassMaterial).copy(scrollEdge = null)
+                }
+                MochiIosTheme(isDark = dark, highContrast = store.highContrast,
+                    textStyles = appTextStyles,
+                    glass = glassEnabled, blur = glassEnabled,
+                    glassMaterial = glassMaterial, materials = baseMaterials, content = window)
+            }
         }
     }
+}
+
+private fun MochiTextStyles.withFontFamily(fontFamily: FontFamily?): MochiTextStyles {
+    if (fontFamily == null) return this
+    return copy(
+        displayLarge = displayLarge.copy(fontFamily = fontFamily),
+        displayMedium = displayMedium.copy(fontFamily = fontFamily),
+        displaySmall = displaySmall.copy(fontFamily = fontFamily),
+        headlineLarge = headlineLarge.copy(fontFamily = fontFamily),
+        headlineMedium = headlineMedium.copy(fontFamily = fontFamily),
+        headlineSmall = headlineSmall.copy(fontFamily = fontFamily),
+        titleLarge = titleLarge.copy(fontFamily = fontFamily),
+        titleMedium = titleMedium.copy(fontFamily = fontFamily),
+        titleSmall = titleSmall.copy(fontFamily = fontFamily),
+        bodyLarge = bodyLarge.copy(fontFamily = fontFamily),
+        bodyMedium = bodyMedium.copy(fontFamily = fontFamily),
+        bodySmall = bodySmall.copy(fontFamily = fontFamily),
+        labelLarge = labelLarge.copy(fontFamily = fontFamily),
+        labelMedium = labelMedium.copy(fontFamily = fontFamily),
+        labelSmall = labelSmall.copy(fontFamily = fontFamily),
+        largeTitle = largeTitle.copy(fontFamily = fontFamily),
+        navTitle = navTitle.copy(fontFamily = fontFamily),
+        body = body.copy(fontFamily = fontFamily),
+        subhead = subhead.copy(fontFamily = fontFamily),
+        footnote = footnote.copy(fontFamily = fontFamily),
+    )
 }
 
 @Composable
@@ -107,12 +170,12 @@ private fun MusicWindow(store: AppStore) {
     val wide = with(LocalDensity.current) { window.width >= 880.dp.roundToPx() && window.height >= 440.dp.roundToPx() }
     Box(Modifier.fillMaxSize().background(scheme.background)
         .focusRequester(focus).onKeyEvent { e -> handleKeys(e,store) }.focusable()) {
-        val contentState = rememberSaveableStateHolder()
         val tabs = store.tabs
         val inset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         if (!store.consent) {
             ConnectScreen(store)
         } else {
+            val playerMotion = remember(store) { PlayerMotion() }
             // Keep the page and its open overlays mounted across the sidebar breakpoint.
             val sidebar = key(wide) { rememberMochiSidebarState(initiallyOpen = wide) }
             MochiSidebarLayout(
@@ -121,48 +184,28 @@ private fun MusicWindow(store: AppStore) {
                 style = MochiSidebarStyle.Docked,
                 maxWidth = if (with(LocalDensity.current) { window.width < 1040.dp.roundToPx() }) 200.dp else 232.dp
             ) {
-                Box(Modifier.fillMaxSize().statusBarsPadding()) {
+                Box(Modifier.fillMaxSize()) {
                     val backdrop = rememberMochiBarBackdrop(scheme.background)
-                    Box(Modifier.fillMaxSize().mochiBackdropSource(backdrop)) {
-                        val bottom = inset + if (wide) {
-                            if (store.current == null) 24.dp else 102.dp
-                        } else if (store.current == null) 92.dp else 164.dp
-                        val key = "${store.provider.id}/${store.source.account}/${store.tab}"
-                        when {
-                            store.page == PageId.TERMS -> TermsScreen(store, bottom)
-                            store.page == PageId.SETTINGS || store.page == PageId.ACCOUNT -> SettingsScreen(store,wide,Modifier.fillMaxSize(),bottom)
-                            store.page == PageId.DOWNLOADS -> DownloadsScreen(store,wide,Modifier.fillMaxSize(),bottom)
-                            store.page in listOf(PageId.PLAYLISTS,PageId.PLAYLIST,PageId.SOCIAL) -> ListsScreen(store,wide,Modifier.fillMaxSize(),bottom)
-                            store.loading && store.tracks.isEmpty() -> MochiActivityIndicator(Modifier.align(Alignment.Center), size = 30.dp)
-                            store.problem != null -> Column(Modifier.align(Alignment.Center).padding(24.dp),horizontalAlignment = Alignment.CenterHorizontally) {
-                                MochiText(store.problem.orEmpty())
-                                MochiButton({ store.reload() }, style = MochiButtonStyle.Text) { MochiText(stringResource(Res.string.app_reload)) }
-                                val help = if (store.provider.account != null) PageId.ACCOUNT else PageId.SETTINGS
-                                MochiButton({ store.go(help) }, style = MochiButtonStyle.Text) { MochiText(help.label) }
-                            }
-                            else -> contentState.SaveableStateProvider(key) {
-                                BrowseScreen(store,wide,Modifier.fillMaxSize(),bottom)
-                            }
-                        }
-                        if (store.current != null || !wide) {
-                            val base = scheme.background
-                            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(bottom + 12.dp)
-                                .background(Brush.verticalGradient(0f to base.copy(alpha = 0f),
-                                    .32f to base.copy(alpha = .52f), 1f to base.copy(alpha = .9f))))
+                    Box(Modifier.fillMaxSize().background(scheme.background).mochiBackdropSource(backdrop)) {
+                        val bottom = inset + playerBottomPadding(wide, store.current != null || playerMotion.sheetPresent)
+                        key(store.provider.id, store.source.account, store.source.region) {
+                            MusicPages(store, wide, bottom)
                         }
                     }
                     CompositionLocalProvider(LocalMochiBackdrop provides backdrop) {
                         if (wide) {
-                            if (store.current != null) DesktopBar(store, Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding())
+                            PlayerBarHost(store, playerMotion, wide, Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding())
                         } else if (store.tab in tabs) {
-                            val items = remember(tabs, store.language) { tabs.map { tab ->
-                                MochiTabItem(label = tab.label) { color -> Glyph(tab.icon, tint = color, size = 23.dp) }
+                            val items = remember(store, tabs, store.language) { tabs.map { tab ->
+                                MochiTabItem(label = tab.label) { color ->
+                                    NavigationGlyph(tab.icon, color, store.tab == tab, 23.dp)
+                                }
                             }.toImmutableList() }
                             Column(Modifier.align(Alignment.BottomCenter).widthIn(max = 570.dp).fillMaxWidth()
-                                .navigationBarsPadding().padding(horizontal = 16.dp),
+                                .navigationBarsPadding().padding(horizontal = 12.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (store.current != null) MiniPlayer(store, Modifier.fillMaxWidth())
-                                val behavior = store.tabStyle.behavior(store.reduceMotion)
+                                PlayerBarHost(store, playerMotion, wide, Modifier.fillMaxWidth())
+                                val behavior = store.tabStyle.behavior(mochiReduceMotion())
                                 MochiTabBar(selectedIndex = tabs.indexOf(store.tab), onSelect = { store.go(tabs[it]) },
                                     items = items, behavior = behavior, windowInsets = WindowInsets(0,0,0,0), onReselect = { store.go(tabs[it]) })
                             }
@@ -170,12 +213,7 @@ private fun MusicWindow(store: AppStore) {
                     }
                 }
             }
-            val ms = if (store.reduceMotion) 0 else 270
-            AnimatedVisibility(store.showPlayer && store.current != null,
-                enter = slideInVertically(tween(ms)) { it } + fadeIn(tween(ms)),
-                exit = slideOutVertically(tween(ms)) { it } + fadeOut(tween(ms))) {
-                PlayerScreen(store,Modifier.fillMaxSize())
-            }
+            PlayerOverlay(store, playerMotion, wide)
         }
         val toast = rememberMochiToastState()
         LaunchedEffect(store) {
@@ -186,6 +224,37 @@ private fun MusicWindow(store: AppStore) {
         MochiToastHost(toast)
         AppDialogs(store)
         LaunchedEffect(store.consent) { focus.requestFocus() }
+    }
+}
+
+@Composable
+private fun MusicPages(store: AppStore, wide: Boolean, bottom: Dp) {
+    PageTransition(store.pageFrame, wide) { route, active ->
+        val page = route.page
+        val full = Modifier.fillMaxSize()
+        when (page) {
+            PageId.TERMS -> Box(full.statusBarsPadding()) { TermsScreen(store, bottom) }
+            PageId.SETTINGS, PageId.ACCOUNT -> SettingsScreen(store, wide, full, bottom, page)
+            PageId.DOWNLOADS -> DownloadsScreen(store, wide, full, bottom)
+            PageId.PLAYLISTS, PageId.PLAYLIST, PageId.SOCIAL -> BrowseRefresh(store.browseRevision, active, wide) {
+                ListsScreen(store, wide, full, bottom, route)
+            }
+            else -> when {
+                page != PageId.SEARCH && store.loading && store.tracks.isEmpty() -> MochiActivityIndicator(Modifier.align(Alignment.Center), size = 30.dp)
+                page != PageId.SEARCH && store.problem != null && store.tracks.isEmpty() -> Column(
+                    Modifier.align(Alignment.Center).statusBarsPadding().padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    MochiText(store.problem.orEmpty())
+                    MochiButton({ store.reload() }, style = MochiButtonStyle.Text) { MochiText(stringResource(Res.string.app_reload)) }
+                    val help = if (store.provider.account != null) PageId.ACCOUNT else PageId.SETTINGS
+                    MochiButton({ store.go(help) }, style = MochiButtonStyle.Text) { MochiText(help.label) }
+                }
+                else -> BrowseRefresh(store.browseRevision, active, wide) {
+                    BrowseScreen(store, wide, full, bottom, route, active)
+                }
+            }
+        }
     }
 }
 
@@ -207,12 +276,24 @@ private fun handleKeys(e: KeyEvent, store: AppStore): Boolean {
 @Composable
 private fun ColumnScope.Sidebar(store: AppStore, tabs: List<PageId>) {
     val colors = MochiTheme.colorScheme
+    val reduced = mochiReduceMotion()
+    val current = store.sidebarRoute
+    val shortcuts = store.library.lists.take(6)
+    val route = if (current.page == PageId.PLAYLIST && shortcuts.none { it.id == current.arg }) {
+        Route(PageId.PLAYLISTS)
+    } else current
     Spacer(Modifier.statusBarsPadding().height(12.dp))
     @Composable fun entry(id: PageId, label: String = id.label, icon: String = id.icon, arg: String = "") {
-        val selected = store.page == id && store.arg == arg
-        MochiSidebarItem(label, onClick = { store.go(id, arg) }, selected = selected, leading = {
-            Glyph(icon, size = 19.dp, tint = if (selected) colors.primary else colors.onSurface, filled = selected)
-        })
+        key(id, arg) {
+            val selected = route.page == id && route.arg == arg
+            val tint by animateColorAsState(
+                if (selected) colors.primary else colors.onSurface,
+                tween(if (reduced) 0 else 145), label = "Sidebar selection",
+            )
+            MochiSidebarItem(label, onClick = { store.go(id, arg) }, selected = selected, leading = {
+                NavigationGlyph(icon, tint, selected, 19.dp, sidebar = true)
+            })
+        }
     }
     val scroll = rememberScrollState()
     Column(Modifier.weight(1f).mochiScrollFadeMask(scroll, 24.dp).verticalScroll(scroll)) {
@@ -227,7 +308,7 @@ private fun ColumnScope.Sidebar(store: AppStore, tabs: List<PageId>) {
         if (store.can(Action.PLAYLISTS)) {
             MochiSidebarSectionHeader(PageId.PLAYLISTS.label)
             entry(PageId.PLAYLISTS, stringResource(Res.string.app_all_lists))
-            store.library.lists.take(6).forEach { entry(PageId.PLAYLIST, it.title, "musical-notes", it.id) }
+            shortcuts.forEach { entry(PageId.PLAYLIST, it.title, "musical-notes", it.id) }
         }
     }
     Spacer(Modifier.height(10.dp))
@@ -238,12 +319,18 @@ private fun ColumnScope.Sidebar(store: AppStore, tabs: List<PageId>) {
         val title = if (signedIn) account.name.ifBlank {
             store.provider.account?.accounts?.get(account.account) ?: account.account
         } else PageId.ACCOUNT.label
+        val accountSelected = route.page == PageId.ACCOUNT
+        val avatarColor by animateColorAsState(
+            if (accountSelected) colors.primary else colors.primary.copy(.12f),
+            tween(if (reduced) 0 else 145), label = "Account selection",
+        )
         MochiSidebarProfileRow(
             name = title, onClick = { store.go(PageId.ACCOUNT) },
+            modifier = Modifier.semantics { selected = accountSelected },
             subtitle = if (signedIn) PageId.ACCOUNT.label else null,
             avatar = {
-                Box(Modifier.size(34.dp).background(colors.primary.copy(.12f), CircleShape), contentAlignment = Alignment.Center) {
-                    Glyph("person", tint = colors.primary, size = 19.dp)
+                Box(Modifier.size(34.dp).background(avatarColor, CircleShape), contentAlignment = Alignment.Center) {
+                    Glyph("person", tint = if (accountSelected) colors.onPrimary else colors.primary, size = 19.dp)
                 }
             },
             trailing = { Glyph("chevron-forward", size = 15.dp, tint = colors.onSurfaceVariant) }

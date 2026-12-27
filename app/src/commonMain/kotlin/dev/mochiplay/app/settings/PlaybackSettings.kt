@@ -22,7 +22,8 @@ internal fun PlaybackSettings(store: AppStore) {
     val automatic = store.source.capabilities.selection == Selection.AUTOMATIC
     val quality = store.status(Action.QUALITY)
     if (!timer && !autoplay && !automatic && !quality.visible) return
-    MochiListSection(header = text(Res.string.settings_playback), animateHeight = false) {
+    val spatialNote = if (quality.enabled) text(Res.string.settings_spatial_audio_note) else null
+    MochiListSection(header = text(Res.string.settings_playback), footer = spatialNote, animateHeight = false) {
         if (timer) {
             val sleep = when (val setting = store.sleep) {
                 "song" -> text(Res.string.settings_end_song)
@@ -42,6 +43,9 @@ internal fun PlaybackSettings(store: AppStore) {
             automatic -> MochiListRow(text(Res.string.settings_quality), value = text(Res.string.settings_automatic),
                 leading = { Tile("options", Color(0xFF0A84FF)) }, leadingStyle = MochiListLeadingStyle.Tile)
             quality.enabled -> {
+                IconSettingSwitch(text(Res.string.settings_spatial_audio), "audio-lines", Color(0xFF5856D6), store.spatialAudio) {
+                    store.setSpatialAudioEnabled(it)
+                }
                 QualitySetting(store, Network.WIFI, text(Res.string.settings_wifi), "wifi", Color(0xFF0A84FF), store.wifiQuality) {
                     store.wifiQuality = it
                 }
@@ -146,7 +150,10 @@ private fun QualitySetting(
         Quality.entries.filter { it in allowed }
     }
     if (selectable.size < 2) return
-    SelectSetting(title, current, selectable.associateWith { it.label }, leading = { Tile(icon, color) }) {
+    val displayed = current.takeIf { it in selectable }
+        ?: selectable.lastOrNull { it.ordinal <= current.ordinal }
+        ?: selectable.first()
+    SelectSetting(title, displayed, selectable.associateWith { it.label }, leading = { Tile(icon, color) }) {
         update(it)
         store.persistSettings()
     }

@@ -12,6 +12,7 @@ import dev.mochiplay.provider.Collection
 internal data class Record(
     val title: String, val subtitle: String, val cover: String?, val tracks: List<Track>,
     val page: PageId, val arg: String, val note: String = "", val kind: Kind = Kind.PLAYLIST,
+    val bgColor: String = "",
 ) {
     val pin: String get() = when (page) {
         PageId.ARTIST -> "artist:$arg"
@@ -22,8 +23,16 @@ internal data class Record(
 }
 
 /** Relationship index for one active catalogue. Keep collection membership and release order intact. */
-internal class CatalogIndex(catalog: Catalog, tracks: List<Track>) {
+internal class CatalogIndex(val source: Catalog, val downloads: List<Track> = emptyList()) {
+    val downloadedIds = downloads.mapTo(linkedSetOf()) { it.id }
+    val catalog = if (downloads.isEmpty()) source else {
+        // Append missing tracks only: banner positions are tied to the original order.
+        val ids = source.tracks.mapTo(hashSetOf()) { it.id }
+        source.copy(tracks = source.tracks + downloads.filter { ids.add(it.id) })
+    }
+    private val tracks = catalog.tracks
     private val byId = tracks.associateBy { it.id }
+    fun track(id: String) = byId[id]
     val songs = tracks.filter { it.ref.kind == Kind.SONG && !it.preview }
     val stations = tracks.filter { it.live }
     val episodes = tracks.filter { it.ref.kind == Kind.EPISODE }
@@ -39,15 +48,24 @@ internal class CatalogIndex(catalog: Catalog, tracks: List<Track>) {
     val yearly = lists.filter { namespaces[it.arg] == "replay" }
     val editorial = lists - charts.toSet() - yearly.toSet()
     private val albumCounts = catalog.collections.filter { it.ref.kind == Kind.ALBUM }.groupingBy { it.title }.eachCount()
+    private val albumMetaByTitle = collections.values
+        .filter { it.kind == Kind.ALBUM }
+        .associateBy { it.title.trim().lowercase() }
     val albums = buildList {
         val included = mutableSetOf<MediaRef>()
         collections.values.filter { it.kind == Kind.ALBUM && it.tracks.isNotEmpty() }.forEach { album ->
-            add(if (albumCounts[album.title] == 1) album.copy(page = PageId.ALBUM, arg = album.title) else album)
-            album.tracks.mapTo(included) { it.ref }
+            val ordered = album.tracks.sortedWith(compareBy({ it.disc }, { it.number }, { it.title }))
+            val normalized = album.copy(tracks = ordered)
+            add(if (albumCounts[album.title] == 1) normalized.copy(page = PageId.ALBUM, arg = normalized.title) else normalized)
+            ordered.mapTo(included) { it.ref }
         }
         songs.filter { it.ref !in included && it.album.isNotBlank() }.groupBy { it.album }.forEach { (name, entries) ->
             val ordered = entries.sortedWith(compareBy({ it.disc }, { it.number }, { it.title }))
-            add(Record(name, ordered.first().artist, ordered.first().cover, ordered, PageId.ALBUM, name, kind = Kind.ALBUM))
+            val matched = albumMetaByTitle[name.trim().lowercase()]
+            add(Record(
+                name, ordered.first().artist, ordered.first().cover, ordered, PageId.ALBUM, name,
+                note = matched?.note.orEmpty(), kind = Kind.ALBUM, bgColor = matched?.bgColor.orEmpty(),
+            ))
         }
     }
     val artists = groups(songs, collections.values.filter { it.kind == Kind.ARTIST }, Track::artist)
@@ -78,7 +96,7 @@ internal class CatalogIndex(catalog: Catalog, tracks: List<Track>) {
     private fun record(collection: Collection): Record {
         val members = resolve(collection.tracks)
         return Record(collection.title, collection.subtitle, collection.cover ?: members.firstOrNull()?.cover,
-            members, PageId.COLLECTION, collection.ref.id, collection.description, collection.ref.kind)
+            members, PageId.COLLECTION, collection.ref.id, collection.description, collection.ref.kind, collection.bgColor)
     }
 
     private fun groups(songs: List<Track>, records: List<Record>, field: (Track) -> String): Map<String, Pair<Record?, List<Track>>> {
@@ -91,10 +109,12 @@ internal class CatalogIndex(catalog: Catalog, tracks: List<Track>) {
 }
 
 internal class Browser(
-    val app: AppStore, val index: CatalogIndex, val size: BrowseSize, val route: Route = Route(app.page, app.arg),
+    val app: AppStore, val index: CatalogIndex, val size: BrowseSize, val route: Route,
 ) {
     val library get() = app.library
-    val saved by lazy { index.resolve(library.saved).asReversed() }
+    // Downloads are visible in the library without turning them into remote saves.
+    val libraryIds by lazy { library.saved + index.downloadedIds }
+    val saved by lazy { index.resolve(libraryIds).asReversed() }
     val savedSongs by lazy { saved.filter { it.ref.kind == Kind.SONG } }
     val history by lazy { index.resolve(library.history) }
     val favorites by lazy { index.resolve(library.favorites) }

@@ -27,6 +27,8 @@
     <string name="settings_off">Off</string>
     <string name="settings_minutes">%1$s min</string>
     <string name="settings_autoplay">Autoplay</string>
+    <string name="settings_spatial_audio">Immersive Surround Sound</string>
+    <string name="settings_spatial_audio_note">When on, Dolby Atmos / Dolby Audio is preferred over your default quality rule. When off, tracks follow your quality rule. You can still switch manually while playing.</string>
     <string name="settings_quality">Audio quality</string>
     <string name="settings_automatic">Automatic</string>
     <string name="settings_wifi">Wi-Fi streaming</string>

@@ -12,6 +12,8 @@ import dev.mochiplay.app.offline.DownloadStatus
 import dev.mochiplay.i18n.*
 import dev.mochiplay.provider.Network
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -19,16 +21,42 @@ import kotlinx.coroutines.launch
 /** Observers have the same lifetime as the shared store, not the Activity. */
 internal class AndroidTransfers(private val app: Application) {
     private val connectivity = requireNotNull(app.getSystemService(ConnectivityManager::class.java))
-    val network: Network get() {
-        val capabilities = connectivity.getNetworkCapabilities(connectivity.activeNetwork) ?: return Network.OFFLINE
+
+    private fun classify(caps: NetworkCapabilities): Network? {
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return null
         return when {
-            !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) -> Network.OFFLINE
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Network.CELLULAR
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Network.WIFI
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Network.WIFI
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Network.CELLULAR
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> null // Resolve underlying transport below.
             connectivity.isActiveNetworkMetered -> Network.CELLULAR
             else -> Network.WIFI
         }
+    }
+
+    @Suppress("DEPRECATION")
+    val network: Network get() {
+        val activeCaps = connectivity.activeNetwork?.let(connectivity::getNetworkCapabilities)
+        val activeIsVpn = activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        if (activeCaps != null && !activeIsVpn) {
+            classify(activeCaps)?.let { return it }
+        }
+        // Check all networks so VPNs, dual-SIM, and Wi-Fi↔Cellular handoffs never falsely report OFFLINE.
+        var sawCellular = false
+        for (net in connectivity.allNetworks) {
+            val caps = connectivity.getNetworkCapabilities(net) ?: continue
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+            when (classify(caps)) {
+                Network.WIFI -> return Network.WIFI
+                Network.CELLULAR -> sawCellular = true
+                else -> Unit
+            }
+        }
+        if (sawCellular) return Network.CELLULAR
+        if (activeCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true) {
+            return if (connectivity.isActiveNetworkMetered) Network.CELLULAR else Network.WIFI
+        }
+        return Network.OFFLINE
     }
 
     fun connect(store: AppStore, scope: CoroutineScope, requestNotifications: () -> Unit) {
@@ -48,13 +76,21 @@ internal class AndroidTransfers(private val app: Application) {
             }
         }
         val callback = object : ConnectivityManager.NetworkCallback() {
-            var last = store.network
+            private var offlineCheck: Job? = null
             fun update() {
                 scope.launch {
                     val current = network
-                    if (current != last) {
-                        last = current
-                        store.updateNetwork(current)
+                    if (current != Network.OFFLINE) {
+                        offlineCheck?.cancel()
+                        offlineCheck = null
+                        if (current != store.network) store.updateNetwork(current)
+                    } else if (offlineCheck?.isActive != true) {
+                        // Debounce transient null activeNetwork during handoff or VPN reconnect.
+                        offlineCheck = scope.launch {
+                            delay(350)
+                            val confirmed = network
+                            if (confirmed != store.network) store.updateNetwork(confirmed)
+                        }
                     }
                 }
             }

@@ -58,24 +58,33 @@ class MainActivity : ComponentActivity() {
         })
         setContent {
             MochiPlayApp(store)
-            if (store.showPlayer && store.current != null) {
-                DisposableEffect(window) {
+            val playerFullscreen = store.showPlayer && store.current != null
+            val forcedDarkStatus = if (playerFullscreen) true else store.immersiveStatusBarDark
+            if (forcedDarkStatus != null) {
+                DisposableEffect(window, forcedDarkStatus, playerFullscreen) {
                     val bars = WindowCompat.getInsetsController(window, window.decorView)
-                    val status = bars.isAppearanceLightStatusBars
-                    val navigation = bars.isAppearanceLightNavigationBars
+                    val prevStatus = bars.isAppearanceLightStatusBars
+                    val prevNavigation = bars.isAppearanceLightNavigationBars
+                    val targetLight = !forcedDarkStatus
+                    bars.isAppearanceLightStatusBars = targetLight
+                    if (playerFullscreen) bars.isAppearanceLightNavigationBars = false
                     // A sheet restores the app theme's bars after its exit animation. The artwork
                     // remains dark until the player itself closes, even with the light theme.
                     val observer = window.decorView.viewTreeObserver
-                    val playerBars = ViewTreeObserver.OnPreDrawListener {
-                        if (bars.isAppearanceLightStatusBars) bars.isAppearanceLightStatusBars = false
-                        if (bars.isAppearanceLightNavigationBars) bars.isAppearanceLightNavigationBars = false
+                    val guardBars = ViewTreeObserver.OnPreDrawListener {
+                        if (bars.isAppearanceLightStatusBars != targetLight) {
+                            bars.isAppearanceLightStatusBars = targetLight
+                        }
+                        if (playerFullscreen && bars.isAppearanceLightNavigationBars) {
+                            bars.isAppearanceLightNavigationBars = false
+                        }
                         true
                     }
-                    observer.addOnPreDrawListener(playerBars)
+                    observer.addOnPreDrawListener(guardBars)
                     onDispose {
-                        if (observer.isAlive) observer.removeOnPreDrawListener(playerBars)
-                        bars.isAppearanceLightStatusBars = status
-                        bars.isAppearanceLightNavigationBars = navigation
+                        if (observer.isAlive) observer.removeOnPreDrawListener(guardBars)
+                        bars.isAppearanceLightStatusBars = prevStatus
+                        bars.isAppearanceLightNavigationBars = prevNavigation
                     }
                 }
             }

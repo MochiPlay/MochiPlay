@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -61,7 +62,9 @@ data class VocalControlState(
 data class LyricsDisplayOptions(
     val showTranslation: Boolean = true,
     val showRomanization: Boolean = false,
-    val fontSize: TextUnit = 30.sp,
+    // Apple Music 7.1.0 `lyrics_line_text_size = 34sp`
+    val fontSize: TextUnit = 34.sp,
+    val fontFamily: FontFamily? = null,
     val canToggleTranslation: Boolean = false,
     val canToggleRomanization: Boolean = false,
     val canAdjustFontSize: Boolean = true
@@ -179,6 +182,7 @@ fun LyricsPanel(
                                     showTranslation = displayOptions.showTranslation,
                                     showRomanization = displayOptions.showRomanization,
                                     fontSize = displayOptions.fontSize,
+                                    fontFamily = displayOptions.fontFamily ?: FontFamily.SansSerif,
                                     color = palette.onBackground,
                                     reduceMotion = reduceMotion,
                                     highContrast = highContrast
@@ -215,7 +219,7 @@ fun LyricsPanel(
                                 if (displayOptions.canAdjustFontSize && onCycleFontSize != null) {
                                     LyricsOptionChip(
                                         label = "A",
-                                        active = displayOptions.fontSize.value > 30f,
+                                        active = displayOptions.fontSize.value > 34f,
                                         palette = palette,
                                         contentDescription = text(Res.string.player_lyrics_font_size),
                                         onClick = onCycleFontSize

@@ -27,6 +27,7 @@ fun main() {
     val store = AppStore(platform, builtInProvider(root))
     val minimum = Dimension(380, 550)
     application {
+        LaunchedEffect(store) { platform.observeNetwork(store) }
         LaunchedEffect(store.language) {
             val folder = File(System.getProperty("user.home"), "Music/MochiPlay")
             store.downloads.setDirectories(mapOf(musicFolderLabel() to folder.absolutePath))

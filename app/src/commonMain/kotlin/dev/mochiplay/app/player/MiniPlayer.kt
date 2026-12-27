@@ -1,18 +1,10 @@
 package dev.mochiplay.app.player
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -32,8 +24,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -79,25 +74,24 @@ fun MiniPlayerBar(
 ) {
     AnimatedVisibility(
         visible = track != null,
-        enter = if (reduceMotion) fadeIn(tween(120)) else fadeIn(tween(220)) + slideInVertically { it / 2 },
-        exit = if (reduceMotion) fadeOut(tween(100)) else fadeOut(tween(180)) + slideOutVertically { it / 2 },
+        enter = fadeIn(tween(if (reduceMotion) 100 else 180)),
+        exit = fadeOut(tween(if (reduceMotion) 90 else 160)),
         modifier = modifier
     ) {
-        val current = track ?: return@AnimatedVisibility
+        val current = rememberForExit(track) ?: return@AnimatedVisibility
+        val motion = LocalPlayerMotion.current
         val density = LocalDensity.current
         val skipThresholdPx = with(density) { 64.dp.toPx() }
         val expandThresholdPx = with(density) { 44.dp.toPx() }
-
-        var rawDragX by remember { mutableFloatStateOf(0f) }
-        var rawDragY by remember { mutableFloatStateOf(0f) }
-        val dragX by animateFloatAsState(
-            targetValue = if (reduceMotion) 0f else rawDragX,
-            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium)
-        )
-        val dragY by animateFloatAsState(
-            targetValue = if (reduceMotion) 0f else rawDragY,
-            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium)
-        )
+        var dragX by remember { mutableFloatStateOf(0f) }
+        var swiping by remember { mutableStateOf(false) }
+        val returning by remember { derivedStateOf { !swiping && dragX != 0f } }
+        LaunchedEffect(returning, reduceMotion) {
+            if (returning) {
+                if (reduceMotion) dragX = 0f
+                else animate(dragX, 0f, animationSpec = tween(150)) { value, _ -> if (!swiping) dragX = value }
+            }
+        }
 
         val interactionSource = remember { MutableInteractionSource() }
         PlayerBarSurface(
@@ -112,34 +106,47 @@ fun MiniPlayerBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp)
-                    .pointerInput(current.id, canNext, canPrevious) {
-                        detectDragGestures(
-                            onDragEnd = {
-                                when {
-                                    rawDragY < -expandThresholdPx -> onExpand()
-                                    rawDragX < -skipThresholdPx && canNext -> onNext()
-                                    rawDragX > skipThresholdPx && canPrevious -> onPrevious()
+                    .pointerInput(current.ref, canNext, canPrevious, reduceMotion, motion) {
+                        var vertical: Boolean? = null
+                        var lift = 0f
+                        fun release() {
+                            if (vertical == true) motion?.endDrag()
+                            vertical = null
+                            swiping = false
+                            lift = 0f
+                        }
+                        try {
+                            detectDragGestures(
+                                onDragEnd = {
+                                    when {
+                                        lift >= expandThresholdPx -> onExpand()
+                                        dragX < -skipThresholdPx && canNext -> onNext()
+                                        dragX > skipThresholdPx && canPrevious -> onPrevious()
+                                    }
+                                    release()
+                                },
+                                onDragCancel = { release() },
+                                onDrag = { change, delta ->
+                                    change.consume()
+                                    if (vertical == null) {
+                                        vertical = abs(delta.y) > abs(delta.x)
+                                        swiping = true
+                                        dragX = 0f
+                                    }
+                                    if (vertical == true) {
+                                        lift = (lift - delta.y).coerceAtLeast(0f)
+                                        if (motion != null && !reduceMotion && !motion.bar.isEmpty) {
+                                            motion.beginDrag()
+                                            motion.progress = (lift / motion.travel).coerceAtMost(1f)
+                                        }
+                                    } else {
+                                        dragX = (dragX + delta.x).coerceIn(-skipThresholdPx * 1.4f, skipThresholdPx * 1.4f)
+                                    }
                                 }
-                                rawDragX = 0f
-                                rawDragY = 0f
-                            },
-                            onDragCancel = {
-                                rawDragX = 0f
-                                rawDragY = 0f
-                            },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                val nextX = rawDragX + dragAmount.x
-                                val nextY = rawDragY + dragAmount.y
-                                if (abs(nextX) >= abs(nextY)) {
-                                    rawDragX = nextX.coerceIn(-skipThresholdPx * 1.4f, skipThresholdPx * 1.4f)
-                                    rawDragY = 0f
-                                } else if (nextY < 0f) {
-                                    rawDragY = nextY.coerceIn(-expandThresholdPx * 1.3f, 0f)
-                                    rawDragX = 0f
-                                }
-                            }
-                        )
+                            )
+                        } finally {
+                            release()
+                        }
                     }
                     .clickable(
                         interactionSource = interactionSource,
@@ -160,17 +167,8 @@ fun MiniPlayerBar(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     // Sliding track info area responds smoothly to horizontal swipe / track switch
-                    AnimatedContent(
-                        targetState = current,
-                        transitionSpec = {
-                            if (reduceMotion) fadeIn(tween(100)) togetherWith fadeOut(tween(100))
-                            else (fadeIn(tween(180)) + slideInHorizontally { it / 5 }) togetherWith
-                                (fadeOut(tween(150)) + slideOutHorizontally { -it / 5 })
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .offset { IntOffset((dragX * 0.35f).roundToInt(), (dragY * 0.18f).roundToInt()) }
-                    ) { item ->
+                    TrackTransition(current, reduceMotion, Modifier.weight(1f)
+                        .offset { IntOffset(if (reduceMotion) 0 else (dragX * 0.3f).roundToInt(), 0) }) { item ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),

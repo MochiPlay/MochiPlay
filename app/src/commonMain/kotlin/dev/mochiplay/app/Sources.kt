@@ -152,7 +152,7 @@ private fun SourceHeading(store: AppStore, connecting: Boolean) {
             Arrow(back = true, tint = MochiTheme.colorScheme.primary, size = 22.dp)
         }
     }
-    Text(PageId.TERMS.label, Modifier.semantics { heading() }, style = MochiTheme.textStyles.largeTitle)
+    Text(PageId.TERMS.label, Modifier.semantics { heading() }, style = dev.mochiplay.app.browse.pageTitleStyle())
 }
 
 // Before consent only read advertised capabilities. For the active source also apply live access rules.

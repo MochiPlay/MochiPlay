@@ -6,9 +6,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal actual suspend fun decodeCover(path: String): ImageBitmap? = withContext(Dispatchers.IO) {
+internal actual suspend fun decodeCover(path: String, allowNetwork: Boolean): ImageBitmap? = withContext(Dispatchers.IO) {
     runCatching {
-        val file = CoverCache.resolve(path)?.path ?: return@withContext null
+        val file = CoverCache.resolve(path, allowNetwork)?.path ?: return@withContext null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file, bounds)
         val options = BitmapFactory.Options().apply {

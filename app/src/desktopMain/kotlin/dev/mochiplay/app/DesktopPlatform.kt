@@ -25,6 +25,33 @@ import kotlinx.coroutines.withContext
 
 class DesktopPlatform : Platform {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    override var initialNetwork = desktopNetwork()
+        private set
+
+    suspend fun observeNetwork(store: AppStore) {
+        while (true) {
+            kotlinx.coroutines.delay(5_000)
+            val current = withContext(Dispatchers.IO) { desktopNetwork() }
+            if (current != initialNetwork) {
+                initialNetwork = current
+                store.updateNetwork(current)
+            }
+        }
+    }
+
+    private fun desktopNetwork(): dev.mochiplay.provider.Network {
+        val connected = try {
+            java.net.NetworkInterface.getNetworkInterfaces().asSequence().any { adapter ->
+                adapter.isUp && !adapter.isLoopback && adapter.inetAddresses.asSequence().any {
+                    !it.isLinkLocalAddress && !it.isLoopbackAddress
+                }
+            }
+        } catch (_: java.net.SocketException) {
+            // An unavailable adapter list is not evidence of a lost connection.
+            true
+        }
+        return if (connected) dev.mochiplay.provider.Network.WIFI else dev.mochiplay.provider.Network.OFFLINE
+    }
     private var filePicker: Job? = null
     private val playback = DesktopPlayback(scope)
     override val player: PlaybackSession get() = playback
@@ -37,6 +64,8 @@ class DesktopPlatform : Platform {
         }
         Files.createDirectories(base.toPath()).toAbsolutePath().toString()
     }
+
+    init { CoverCache.setCacheDir(File(filesDir, "covers")) }
 
     @Composable
     override fun Video(modifier: Modifier) = playback.Video(modifier)

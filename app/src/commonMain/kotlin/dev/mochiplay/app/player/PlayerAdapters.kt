@@ -1,9 +1,11 @@
 package dev.mochiplay.app.player
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,6 +29,7 @@ import dev.mochiplay.provider.Selection
 import dev.mochiplay.provider.Track
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.basic.MochiConfirmationDialog
 import ui.feice.mochi.basic.MochiDialog
 import ui.feice.mochi.basic.MochiDialogAction
@@ -89,7 +92,7 @@ fun PlayerScreen(
     store: AppStore,
     modifier: Modifier = Modifier
 ) {
-    val track = store.current ?: return
+    val track = store.displayedTrack() ?: return
     val playback = store.playback
     val durationMs = if (playback.durationMs > 0L) playback.durationMs else track.durationMs
 
@@ -129,7 +132,8 @@ fun PlayerScreen(
     }
 
     val rawLyrics = store.lyrics
-    val waitingForLyrics = canLyrics && rawLyrics == null && playback.buffering
+    val lyricsSettled = !canLyrics || store.lyricsLoadedForRef == track.ref
+    val waitingForLyrics = canLyrics && !lyricsSettled
     val lyricsState = remember(track.ref, rawLyrics, canLyrics, waitingForLyrics) {
         when {
             !canLyrics -> {
@@ -152,6 +156,28 @@ fun PlayerScreen(
                 if (doc.lines.isEmpty()) LyricsUiState.Unavailable(null)
                 else LyricsUiState.Ready(doc)
             }
+        }
+    }
+    val hasLyrics = canLyrics && lyricsState is LyricsUiState.Ready && lyricsState.document.lines.isNotEmpty()
+    val lyricsUnavailable = lyricsSettled && !hasLyrics
+
+    // Synchronize the displayed player page with the remembered preference and current track lyrics availability:
+    // - Remembered LYRICS: auto-open LYRICS on tracks with lyrics; fall back to ART on tracks without lyrics.
+    // - Remembered QUEUE: restore QUEUE when available.
+    // - Remembered ART: keep ART.
+    LaunchedEffect(track.ref, store.preferredPlayerMode, hasLyrics, lyricsSettled, store.showPlayer, canQueue) {
+        if (!store.showPlayer) return@LaunchedEffect
+        val target = when (store.preferredPlayerMode) {
+            PlayerMode.LYRICS -> when {
+                hasLyrics -> PlayerMode.LYRICS
+                lyricsSettled -> PlayerMode.ART
+                else -> store.playerMode // keep current while loading
+            }
+            PlayerMode.QUEUE -> if (canQueue) PlayerMode.QUEUE else PlayerMode.ART
+            PlayerMode.ART -> PlayerMode.ART
+        }
+        if (store.playerMode != target) {
+            store.playerMode = target
         }
     }
 
@@ -202,7 +228,8 @@ fun PlayerScreen(
         lyricsOptions = LyricsDisplayOptions(
             showTranslation = showTranslation && canTranslation,
             showRomanization = showRomanization && canRomanization,
-            fontSize = if (store.largeLyrics) 34.sp else 28.sp,
+            fontSize = if (store.largeLyrics) 40.sp else 34.sp,
+            fontFamily = store.lyricsFontFamily,
             canToggleTranslation = canTranslation,
             canToggleRomanization = canRomanization,
             canAdjustFontSize = true
@@ -214,6 +241,8 @@ fun PlayerScreen(
         isFavorite = track.id in store.library.favorites,
         artworkLayout = artworkLayout,
         activeMode = store.playerMode.toNowPlayingMode(),
+        lyricsSelected = store.preferredPlayerMode == PlayerMode.LYRICS,
+        lyricsUnavailable = lyricsUnavailable,
         routeLabel = playback.route?.takeIf { it.isNotBlank() },
         canLyrics = canLyrics,
         canQueue = canQueue,
@@ -224,7 +253,7 @@ fun PlayerScreen(
         canVolume = true,
         canPrevious = canSkip,
         canNext = canSkip,
-        reduceMotion = store.reduceMotion,
+        reduceMotion = mochiReduceMotion(),
         highContrast = store.highContrast
     )
 
@@ -238,7 +267,17 @@ fun PlayerScreen(
         onToggleFavorite = { store.favorite(track) },
         onMoreClick = { store.menu(track) },
         onOutputClick = { store.output() },
-        onModeChange = { mode -> store.playerMode = mode.toPlayerMode() },
+        onModeChange = { mode -> store.rememberPlayerMode(mode.toPlayerMode()) },
+        onLyricsClick = {
+            if (store.preferredPlayerMode == PlayerMode.LYRICS) {
+                store.rememberPlayerMode(PlayerMode.ART)
+            } else {
+                store.rememberPlayerMode(PlayerMode.LYRICS)
+                if (lyricsSettled && !hasLyrics) {
+                    store.playerMode = PlayerMode.ART
+                }
+            }
+        },
         onToggleArtworkLayout = if (!track.artworkVideo.isNullOrBlank()) {
             { preferImmersive = !preferImmersive }
         } else null,
@@ -281,13 +320,41 @@ fun PlayerScreen(
         onQualityClick = { store.quality() }
     )
 
+    // A session reset also clears the queue, lyrics and playback position. Keep the visible
+    // snapshot until the sheet reaches the bar, without running a second player during exit.
+    val displayed = rememberForExit(uiState.takeIf { store.current != null }) ?: uiState
     NowPlayingSheet(
-        state = uiState,
+        state = displayed,
         actions = actions,
         modifier = modifier,
         artworkContent = { t, r, immersive, m ->
-            StoreArtwork(track = t, radius = r, immersive = immersive, store = store, modifier = m)
+            // Do not compose overlapping native video surfaces during track changes.
+            if (t.video || displayed.track.ref != t.ref) {
+                StoreArtwork(track = t, radius = r, immersive = immersive, store = store, modifier = m)
+            } else {
+                TrackTransition(t, displayed.reduceMotion, m) { item ->
+                    StoreArtwork(track = item, radius = r, immersive = immersive, store = store,
+                        modifier = Modifier.fillMaxSize())
+                }
+            }
         }
+    )
+
+    // First-time user-consented Apple SF Pro Display lyrics font prompt
+    val shouldPromptFont =
+        store.showPlayer && store.current != null && store.playerMode == PlayerMode.LYRICS &&
+            canLyrics &&
+            !store.lyricsFontPrompted &&
+            store.lyricsFontStatus is LyricsFontStatus.NotDownloaded
+    MochiDialog(
+        visible = shouldPromptFont,
+        onDismissRequest = { store.markLyricsFontPrompted() },
+        title = "下载 Apple SF Pro 字体",
+        message = "是否从 Apple 官方服务器（apple.com）下载 SF Pro Display 字体（约 1.7 MB），统一应用到整个 App 的界面与歌词排版？\n\n中文字体与 Apple Music Android 原版一致，继续使用系统 CJK 字体（官方 CDN 仅提供 4,788 字的网页子集，不适合完整歌词与界面）。字体仅缓存在本机，可随时在设置中删除。",
+        actions = persistentListOf(
+            MochiDialogAction("暂不下载", MochiDialogActionRole.Cancel) { store.markLyricsFontPrompted() },
+            MochiDialogAction("同意并下载", MochiDialogActionRole.Primary) { store.downloadLyricsFont() },
+        ),
     )
 
     selectedLine?.let { line ->
@@ -366,8 +433,8 @@ fun MiniPlayer(
     store: AppStore,
     modifier: Modifier = Modifier
 ) {
-    val track = store.current
-    val playback = store.playback
+    val track = store.displayedTrack()
+    val playback = rememberForExit(store.playback.takeIf { store.current != null }) ?: store.playback
     val duration = track?.let { if (playback.durationMs > 0L) playback.durationMs else it.durationMs } ?: 0L
     val progress = if (track != null && !track.live && duration > 0L) {
         (playback.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
@@ -380,7 +447,7 @@ fun MiniPlayer(
         canPrevious = track != null && store.can(Action.SKIP, track),
         darkTheme = MochiTheme.colorScheme.isDark,
         highContrast = store.highContrast,
-        reduceMotion = store.reduceMotion,
+        reduceMotion = mochiReduceMotion(),
         progressFraction = progress,
         onExpand = { store.showPlayer = true },
         onPlayPause = { store.toggle() },
@@ -397,8 +464,8 @@ fun DesktopBar(
     store: AppStore,
     modifier: Modifier = Modifier
 ) {
-    val track = store.current
-    val playback = store.playback
+    val track = store.displayedTrack()
+    val playback = rememberForExit(store.playback.takeIf { store.current != null }) ?: store.playback
     val duration = track?.let { if (playback.durationMs > 0L) playback.durationMs else it.durationMs } ?: 0L
     val canLyrics = track != null && store.can(Action.LYRICS, track)
     val canQueue = store.can(Action.QUEUE, track)
@@ -429,7 +496,7 @@ fun DesktopBar(
         routeLabel = playback.route?.takeIf { it.isNotBlank() },
         darkTheme = MochiTheme.colorScheme.isDark,
         highContrast = store.highContrast,
-        reduceMotion = store.reduceMotion,
+        reduceMotion = mochiReduceMotion(),
         onPlayPause = { store.toggle() },
         onPrevious = { store.previous() },
         onNext = { store.next() },
@@ -440,7 +507,7 @@ fun DesktopBar(
             if (store.showPlayer && store.playerMode == PlayerMode.LYRICS) {
                 store.showPlayer = false
             } else {
-                store.playerMode = PlayerMode.LYRICS
+                store.rememberPlayerMode(PlayerMode.LYRICS)
                 store.showPlayer = true
             }
         },
@@ -448,7 +515,7 @@ fun DesktopBar(
             if (store.showPlayer && store.playerMode == PlayerMode.QUEUE) {
                 store.showPlayer = false
             } else {
-                store.playerMode = PlayerMode.QUEUE
+                store.rememberPlayerMode(PlayerMode.QUEUE)
                 store.showPlayer = true
             }
         },

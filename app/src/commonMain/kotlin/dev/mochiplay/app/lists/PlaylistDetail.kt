@@ -59,12 +59,9 @@ internal fun PlaylistDetail(store: AppStore, list: Playlist, bottom: Dp) {
     var editing by rememberSaveable { mutableStateOf(false) }
     var sort by rememberSaveable { mutableIntStateOf(0) }
     var menuExpanded by remember { mutableStateOf(false) }
-    val index = remember(store.catalog) { CatalogIndex(store.catalog, store.tracks) }
-    val browser = Browser(store, index, m)
-    val tracks = remember(list.tracks, store.tracks) {
-        val byId = store.tracks.associateBy { it.id }
-        list.tracks.map { byId[it] }
-    }
+    val index = store.catalogIndex
+    val browser = Browser(store, index, m, Route(PageId.PLAYLIST, list.id))
+    val tracks = remember(list.tracks, index) { list.tracks.map(index::track) }
     val sorted = remember(tracks, sort) {
         val order = tracks.indices.toList()
         when (sort) {
@@ -128,8 +125,21 @@ internal fun PlaylistDetail(store: AppStore, list: Playlist, bottom: Dp) {
     }
     val trailingEnd = (m.edge - 13.dp).coerceAtLeast(0.dp)
     val trailingCount = (if (canCollab) 1 else 0) + (if (canDownload) 1 else 0) + (if (menuItems.isNotEmpty()) 1 else 0)
-    Column(Modifier.fillMaxSize()) {
-        TopLine(store) {
+    val collapse = rememberCollapseProgress(state)
+    GlassTopBarScaffold(
+        edge = m.edge,
+        progress = collapse,
+        title = list.title,
+        leading = {
+            val backLabel = text(Res.string.lists_back)
+            MochiBarIconButton(
+                onClick = { store.back() },
+                modifier = Modifier.semantics { contentDescription = backLabel },
+            ) {
+                Arrow(back = true, tint = LocalContentColor.current, size = 22.dp)
+            }
+        },
+        trailing = {
             if (editTracks) {
                 ListBarDoneButton { editing = false }
             } else if (trailingCount >= 2) {
@@ -174,8 +184,10 @@ internal fun PlaylistDetail(store: AppStore, list: Playlist, bottom: Dp) {
                     Glyph("arrow-down-circle", size = 20.dp, tint = LocalContentColor.current)
                 }
             }
-        }
-        LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(bottom = bottom + 24.dp)) {
+        },
+    ) {
+        val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(top = statusTop + 60.dp, bottom = bottom + 24.dp)) {
             item("header") {
                 @Composable fun Info(modifier: Modifier) {
                     val align = if (m.desktop) TextAlign.Start else TextAlign.Center
@@ -198,16 +210,16 @@ internal fun PlaylistDetail(store: AppStore, list: Playlist, bottom: Dp) {
                             Label(store.source.name, size = 17, color = accent, lines = 2, align = align)
                         }
                         if (list.description.isNotBlank()) Label(list.description, size = 15, color = muted, lines = 5, align = align)
-                        if (queue.isNotEmpty()) browser.PlayButtons(queue, Modifier.widthIn(max = 436.dp).padding(top = 10.dp))
+                        if (queue.isNotEmpty()) browser.PlayButtons(queue, Modifier.then(if (m.desktop) Modifier.widthIn(max = 436.dp) else Modifier.fillMaxWidth()).padding(top = 10.dp))
                     }
                 }
-                val frame = Modifier.fillMaxWidth().padding(horizontal = m.edge).padding(top = 6.dp, bottom = 16.dp)
+                val frame = Modifier.fillMaxWidth().refreshItem(list).padding(horizontal = m.edge).padding(top = 6.dp, bottom = 16.dp)
                 if (m.desktop) Row(frame, verticalAlignment = Alignment.CenterVertically) {
                     ListCover(store, list, Modifier.width((m.inner * .33f).coerceAtMost(280.dp)), 14.dp)
                     Spacer(Modifier.width(28.dp))
                     Info(Modifier.weight(1f))
                 } else Column(frame, horizontalAlignment = Alignment.CenterHorizontally) {
-                    ListCover(store, list, Modifier.width((m.inner * .66f).coerceAtMost(256.dp)), 14.dp)
+                    ListCover(store, list, Modifier.width((m.inner * .72f).coerceAtMost(300.dp)), 14.dp)
                     Spacer(Modifier.height(16.dp))
                     Info(Modifier.fillMaxWidth())
                 }
@@ -256,7 +268,7 @@ internal fun PlaylistDetail(store: AppStore, list: Playlist, bottom: Dp) {
                 val rowStart = if (editTracks && canRemove) trailingEnd else m.edge
                 val lifted = if (active) Modifier.zIndex(1f).graphicsLayer { translationY = drag.offset() }
                     .clip(RoundedCornerShape(12.dp)).background(MochiTheme.colorScheme.surfaceContainerHigh) else Modifier
-                Row(Modifier.fillMaxWidth().then(lifted).padding(start = rowStart, end = trailingEnd).heightIn(min = 62.dp),
+                Row(Modifier.fillMaxWidth().refreshItem(track).then(lifted).padding(start = rowStart, end = trailingEnd).heightIn(min = 62.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     if (showRemove) {
                         IconAction("remove-circle", text(Res.string.lists_remove_song), tint = MochiTheme.colorScheme.error) {

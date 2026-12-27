@@ -41,6 +41,11 @@ import dev.mochiplay.provider.Action
 import dev.mochiplay.provider.AudioVariant
 import dev.mochiplay.provider.Track
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import ui.feice.mochi.basic.MochiBarGroup
+import ui.feice.mochi.basic.MochiBarGroupDropdownItem
+import ui.feice.mochi.basic.MochiBarGroupItem
+import ui.feice.mochi.basic.MochiBarIconButton
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonDefaults
 import ui.feice.mochi.basic.MochiButtonStyle
@@ -111,25 +116,65 @@ fun DownloadsScreen(store: AppStore, wide: Boolean, modifier: Modifier = Modifie
     }
     BoxWithConstraints(modifier.fillMaxSize()) {
         val desktop = wide && maxWidth >= 600.dp
-        val edge = if (desktop) (maxWidth * .04f).coerceIn(26.dp, 60.dp) else if (maxWidth < 360.dp) 16.dp else 20.dp
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(edge, 8.dp, edge, bottomPadding + 24.dp)) {
-            item {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    BrowseIconButton({ store.back() }, Modifier.semantics { contentDescription = text(Res.string.offline_back) }) {
-                        Arrow(true, primary, 25.dp)
+        val edge = if (desktop) (maxWidth * .04f).coerceIn(26.dp, 60.dp) else if (maxWidth < 360.dp) 14.dp else 16.dp
+        val barColors = MochiButtonDefaults.barColors()
+        val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+        val collapse = dev.mochiplay.app.browse.rememberCollapseProgress(listState)
+        var moreOpen by remember { mutableStateOf(false) }
+        dev.mochiplay.app.browse.GlassTopBarScaffold(
+            edge = edge,
+            progress = collapse,
+            title = text(Res.string.offline_downloaded),
+            leading = {
+                MochiBarIconButton(
+                    onClick = { store.back() },
+                    colors = barColors,
+                    modifier = Modifier.semantics { contentDescription = text(Res.string.offline_back) },
+                ) { Arrow(true, LocalContentColor.current, 22.dp) }
+            },
+            trailing = {
+                if (rows.isNotEmpty()) {
+                    val menuChoices = buildList {
+                        if (active) add(Choice(text(Res.string.offline_pause_all), "pause") { downloads.pauseAll() })
+                        if (paused) add(Choice(text(Res.string.offline_resume_all), "play") { downloads.resumeAll() })
+                        if (pending.isNotEmpty()) add(Choice(text(Res.string.offline_cancel_all), "remove-circle") { show(Prompt.CancelAll) })
+                        add(Choice(text(Res.string.offline_clear), "trash") { show(Prompt.Clear) })
                     }
-                    Spacer(Modifier.weight(1f))
-                    IconAction("options", text(Res.string.offline_settings), tint = primary) { show(Prompt.Settings) }
-                    if (rows.isNotEmpty()) CompositionLocalProvider(LocalContentColor provides primary) {
-                        Options(buildList {
-                            if (active) add(Choice(text(Res.string.offline_pause_all), "pause") { downloads.pauseAll() })
-                            if (paused) add(Choice(text(Res.string.offline_resume_all), "play") { downloads.resumeAll() })
-                            if (pending.isNotEmpty()) add(Choice(text(Res.string.offline_cancel_all), "remove-circle") { show(Prompt.CancelAll) })
-                            add(Choice(text(Res.string.offline_clear), "trash") { show(Prompt.Clear) })
-                        }, label = text(Res.string.offline_more))
+                    val menuItems = remember(menuChoices) {
+                        menuChoices.map { choice ->
+                            ui.feice.mochi.basic.MochiItem(
+                                label = choice.title,
+                                destructive = choice.icon == "trash" || choice.icon == "remove-circle",
+                                icon = choice.icon?.let { icon -> { tint -> Glyph(icon, size = 20.dp, tint = tint) } },
+                            )
+                        }.let { it.toImmutableList() }
                     }
+                    MochiBarGroup(colors = barColors) {
+                        MochiBarGroupItem(
+                            onClick = { show(Prompt.Settings) },
+                            modifier = Modifier.semantics { contentDescription = text(Res.string.offline_settings) },
+                        ) { Glyph("options", size = 20.dp) }
+                        MochiBarGroupDropdownItem(
+                            expanded = moreOpen,
+                            onExpandedChange = { moreOpen = it },
+                            items = menuItems,
+                            onItemClick = { menuChoices[it].action() },
+                            modifier = Modifier.semantics { contentDescription = text(Res.string.offline_more) },
+                        ) { Glyph("ellipsis-horizontal", size = 20.dp) }
+                    }
+                } else {
+                    MochiBarIconButton(
+                        onClick = { show(Prompt.Settings) },
+                        colors = barColors,
+                        modifier = Modifier.semantics { contentDescription = text(Res.string.offline_settings) },
+                    ) { Glyph("options", size = 20.dp) }
                 }
-                Text(text(Res.string.offline_downloaded), Modifier.semantics { heading() }, style = styles.largeTitle,
+            },
+        ) {
+        val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(edge, statusTop + 64.dp, edge, bottomPadding + 24.dp)) {
+            item {
+                Text(text(Res.string.offline_downloaded), Modifier.semantics { heading() }, style = dev.mochiplay.app.browse.pageTitleStyle(),
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 val fraction = (space.used.toFloat() / space.budget).coerceIn(0f, 1f)
                 val place = space.directories[space.directory] ?: text(Res.string.offline_location_unavailable)
@@ -198,6 +243,7 @@ fun DownloadsScreen(store: AppStore, wide: Boolean, modifier: Modifier = Modifie
                     DownloadRow(store, row, desktop, { play(row.track) }, { show(Prompt.Remove(row.track)) })
                 }
             }
+        }
         }
     }
     val dismiss = { dialogVisible = false }

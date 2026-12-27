@@ -31,7 +31,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -92,6 +91,8 @@ data class NowPlayingUiState(
     val isFavorite: Boolean = false,
     val artworkLayout: ArtworkLayout = if (!track.artworkVideo.isNullOrBlank()) ArtworkLayout.IMMERSIVE else ArtworkLayout.SQUARE,
     val activeMode: NowPlayingMode = NowPlayingMode.ARTWORK,
+    val lyricsSelected: Boolean = activeMode == NowPlayingMode.LYRICS,
+    val lyricsUnavailable: Boolean = false,
     val routeLabel: String? = null,
     val modeHint: String? = null,
     val canLyrics: Boolean = true,
@@ -122,6 +123,7 @@ data class NowPlayingActions(
     val onMoreClick: () -> Unit,
     val onOutputClick: () -> Unit,
     val onModeChange: (NowPlayingMode) -> Unit,
+    val onLyricsClick: (() -> Unit)? = null,
     val onToggleArtworkLayout: (() -> Unit)? = null,
     val onShuffleToggle: () -> Unit = {},
     val onRepeatCycle: () -> Unit = {},
@@ -147,7 +149,7 @@ data class NowPlayingActions(
  * Full-screen iOS 27.3.1 Apple Music Now Playing sheet supporting:
  * - Both SQUARE (spring-scaled cover) and IMMERSIVE (top full-bleed dissolving cover) layouts
  * - Seamless ARTWORK / LYRICS / QUEUE mode switching with anchored bottom transport controls
- * - Rubber-band vertical drag-to-dismiss gesture with rounded corners while dragging
+ * - Vertical drag follows the same rounded transition as button and back dismissal
  * - Built-in QualityInfoModalSheet when tapping the inline confirmed-stream badge
  */
 @Composable
@@ -172,17 +174,8 @@ fun NowPlayingSheet(
         if (cb != null) cb() else showQualitySheet = true
     }
 
-    val density = LocalDensity.current
-    val dismissThresholdPx = with(density) { 140.dp.toPx() }
-    var rawDragY by remember { mutableFloatStateOf(0f) }
-    val dragY by animateFloatAsState(
-        targetValue = rawDragY,
-        animationSpec = if (state.reduceMotion) tween(0) else spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
-    )
-    val sheetCorner by animateDpAsState(
-        targetValue = if (rawDragY > 6f) 28.dp else 0.dp,
-        animationSpec = tween(160)
-    )
+    val motion = LocalPlayerMotion.current
+    val dismissThresholdPx = with(LocalDensity.current) { 140.dp.toPx() }
 
     val durationMs = if (state.playback.durationMs > 0L) state.playback.durationMs else state.track.durationMs
     val isLive = state.track.live
@@ -190,35 +183,42 @@ fun NowPlayingSheet(
         state.queueCapabilities.autoplayEnabled
 
     val latestOnDismiss by rememberUpdatedState(actions.onDismiss)
-    val verticalDismissModifier = Modifier.pointerInput(Unit) {
-        detectVerticalDragGestures(
-            onDragEnd = {
-                if (rawDragY > dismissThresholdPx) {
-                    latestOnDismiss()
-                }
-                rawDragY = 0f
-            },
-            onDragCancel = { rawDragY = 0f },
-            onVerticalDrag = { change, dragAmount ->
-                if (dragAmount > 0f || rawDragY > 0f) {
+    val verticalDismissModifier = Modifier.pointerInput(motion, state.reduceMotion, dismissThresholdPx) {
+        var distance = 0f
+        var start = 1f
+        var active = false
+        try {
+            detectVerticalDragGestures(
+                onDragStart = {
+                    distance = 0f
+                    start = motion?.progress ?: 1f
+                    active = true
+                    motion?.beginDrag()
+                },
+                onDragEnd = {
+                    // Keep the release progress. The overlay settles from here, never via full screen.
+                    if (distance >= dismissThresholdPx) latestOnDismiss()
+                    active = false
+                    motion?.endDrag()
+                },
+                onDragCancel = {
+                    active = false
+                    motion?.endDrag()
+                },
+                onVerticalDrag = { change, delta ->
                     change.consume()
-                    rawDragY = (rawDragY + dragAmount).coerceAtLeast(0f)
+                    distance = (distance + delta).coerceAtLeast(0f)
+                    if (motion != null && !state.reduceMotion && !motion.bar.isEmpty) {
+                        motion.progress = (start - distance / motion.travel).coerceIn(0f, 1f)
+                    }
                 }
-            }
-        )
+            )
+        } finally {
+            if (active) motion?.endDrag()
+        }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .graphicsLayer {
-                translationY = dragY
-                val scale = (1f - (dragY / (size.height.coerceAtLeast(1f))) * 0.04f).coerceIn(0.95f, 1f)
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(RoundedCornerShape(topStart = sheetCorner, topEnd = sheetCorner))
-    ) {
+    Box(modifier.fillMaxSize()) {
         PlayerDynamicBackground(
             palette = palette,
             animateOrbs = !state.reduceMotion,
@@ -479,6 +479,8 @@ fun NowPlayingSheet(
 
                             PlayerBottomToolbar(
                                 activeMode = state.activeMode,
+                                lyricsSelected = state.lyricsSelected,
+                                lyricsUnavailable = state.lyricsUnavailable,
                                 palette = palette,
                                 canLyrics = state.canLyrics,
                                 canOutput = state.canOutput,
@@ -487,7 +489,8 @@ fun NowPlayingSheet(
                                 routeLabel = state.routeLabel,
                                 compact = compactHeight,
                                 onLyricsClick = {
-                                    actions.onModeChange(
+                                    if (actions.onLyricsClick != null) actions.onLyricsClick.invoke()
+                                    else actions.onModeChange(
                                         if (state.activeMode == NowPlayingMode.LYRICS) NowPlayingMode.ARTWORK
                                         else NowPlayingMode.LYRICS
                                     )
@@ -691,6 +694,8 @@ private fun WideNowPlayingContent(
                         }
                         PlayerBottomToolbar(
                             activeMode = state.activeMode,
+                            lyricsSelected = state.lyricsSelected,
+                            lyricsUnavailable = state.lyricsUnavailable,
                             palette = palette,
                             canLyrics = state.canLyrics,
                             canOutput = state.canOutput,
@@ -699,7 +704,8 @@ private fun WideNowPlayingContent(
                             routeLabel = state.routeLabel,
                             compact = compactHeight,
                             onLyricsClick = {
-                                actions.onModeChange(
+                                if (actions.onLyricsClick != null) actions.onLyricsClick.invoke()
+                                else actions.onModeChange(
                                     if (state.activeMode == NowPlayingMode.LYRICS) NowPlayingMode.ARTWORK
                                     else NowPlayingMode.LYRICS
                                 )
@@ -932,29 +938,29 @@ private fun NowPlayingMetadataRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Column(
-            modifier = Modifier.weight(1f).padding(end = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                text = track.title,
-                color = palette.onBackground,
-                style = MochiTheme.textStyles.titleLarge.copy(
-                    fontSize = 21.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = track.artist,
-                color = palette.onBackgroundMuted,
-                style = MochiTheme.textStyles.body.copy(
-                    fontSize = 18.sp, lineHeight = 23.sp, fontWeight = FontWeight.Normal
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = if (onArtistClick != null) Modifier.clickable(onClick = onArtistClick) else Modifier
-            )
+        TrackTransition(track, reduceMotion,
+            Modifier.weight(1f).padding(end = 6.dp)) { item ->
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = item.title,
+                    color = palette.onBackground,
+                    style = MochiTheme.textStyles.titleLarge.copy(
+                        fontSize = 21.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = item.artist,
+                    color = palette.onBackgroundMuted,
+                    style = MochiTheme.textStyles.body.copy(
+                        fontSize = 18.sp, lineHeight = 23.sp, fontWeight = FontWeight.Normal
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (onArtistClick != null) Modifier.clickable(onClick = onArtistClick) else Modifier
+                )
+            }
         }
 
         if (canFavorite) {

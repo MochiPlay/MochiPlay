@@ -45,10 +45,8 @@ internal fun PlayerBarSurface(
     val bar = MochiTheme.materials.bar
     val useGlass = !highContrast && bar != null && backdrop != null &&
         MochiGraphics.level >= MochiGraphicsLevel.High && (MochiGraphics.shaders || MochiGraphics.blur)
-    // A transiently unavailable recorded layer must not reveal sharp text behind the controls.
-    val material = remember(useGlass, bar, darkTheme) {
-        if (useGlass) bar.copy(fallback = bar.fallbackColor(darkTheme).copy(alpha = 1f)) else null
-    }
+    // Share the exact same native bar material as MochiTabBar (configured in Settings).
+    val material = if (useGlass) bar else null
     val solidInk = if (darkTheme) Color.White else Color(0xFF111114)
     val panel = if (useGlass) modifier else modifier
         .shadow(
@@ -61,7 +59,7 @@ internal fun PlayerBarSurface(
         .border(0.6.dp, solidInk.copy(alpha = if (highContrast) 0.28f else 0.10f), shape)
 
     MochiGlassSurface(
-        modifier = panel,
+        modifier = panel.then(playerBarAnchor()),
         material = material,
         backdrop = backdrop,
         cornerRadius = cornerRadius,

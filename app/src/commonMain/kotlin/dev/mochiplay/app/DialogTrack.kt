@@ -12,7 +12,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.mochiplay.app.browse.CatalogIndex
 import dev.mochiplay.i18n.*
 import dev.mochiplay.provider.*
 import kotlinx.collections.immutable.persistentListOf
@@ -70,7 +69,7 @@ internal fun ColumnScope.TrackDialog(store: AppStore, track: Track) {
     val disliked = id in lib.disliked
     val current = store.current?.ref == track.ref
     val canWrite = store.provider.library != null
-    val catalog = remember(store.catalog) { CatalogIndex(store.catalog, store.tracks) }
+    val catalog = store.catalogIndex
     var editingRating by remember { mutableStateOf(false) }
     fun can(action: Action) = store.can(action, track)
 
@@ -124,7 +123,7 @@ internal fun ColumnScope.TrackDialog(store: AppStore, track: Track) {
             add(Command(text(Res.string.dialogs_next), "play-skip-forward") { finish { store.enqueue(track, next = true) } })
             add(Command(text(Res.string.dialogs_last), "list") { finish { store.enqueue(track) } })
             if (current) add(Command(text(Res.string.dialogs_queue), "reorder-three") {
-                finish { store.playerMode = PlayerMode.QUEUE; store.showPlayer = true }
+                finish { store.rememberPlayerMode(PlayerMode.QUEUE); store.showPlayer = true }
             })
         }
         if (store.provider.community != null && store.community.sharing && can(Action.GROUP_PLAY)) {
@@ -165,7 +164,7 @@ internal fun ColumnScope.TrackDialog(store: AppStore, track: Track) {
             finish {
                 if (!current) store.play(track)
                 if (store.current?.ref == track.ref) {
-                    store.playerMode = PlayerMode.LYRICS
+                    store.rememberPlayerMode(PlayerMode.LYRICS)
                     store.showPlayer = true
                 }
             }

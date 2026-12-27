@@ -1,5 +1,7 @@
 package dev.mochiplay.app.player
 
+import kotlin.math.pow
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -272,6 +274,184 @@ private fun hslToColor(h: Float, s: Float, l: Float): Color {
         }
     }
     return Color(hue2rgb(h + 1f / 3f), hue2rgb(h), hue2rgb(h - 1f / 3f), 1f)
+}
+
+/**
+ * Album color scheme mirroring Apple Music 7.1.0 Android (`Lor3.c` / `Lxa1$a.b` / `Lli3$a.c`).
+ * Respects both dark and light album artwork instead of forcing white-on-dark everywhere.
+ */
+@Immutable
+data class AlbumColorScheme(
+    val isDark: Boolean,
+    val rawBg: Color,
+    val topColor: Color,
+    val midColor: Color,
+    val bottomColor: Color,
+    val onBackground: Color,
+    val onMuted: Color,
+    val onSubtle: Color,
+    val divider: Color,
+    val glassContainer: Color,
+    val actionSurface: Color,
+    val playContainer: Color,
+    val playContent: Color,
+    val overlayScrim: Color,
+    val isResolved: Boolean = true,
+)
+
+private val albumRawColorCache = linkedMapOf<String, Color>()
+
+private fun cacheAlbumRawColor(key: String, color: Color) {
+    if (key.isBlank()) return
+    albumRawColorCache.remove(key)
+    albumRawColorCache[key] = color
+    while (albumRawColorCache.size > 128) {
+        val oldest = albumRawColorCache.keys.firstOrNull() ?: break
+        albumRawColorCache.remove(oldest)
+    }
+}
+
+/**
+ * Apple Music 7.1.0 `Lor3.c` luminance formula (linearized sRGB with P3-derived weights).
+ */
+internal fun appleLuminance(color: Color): Float {
+    fun linearize(channel: Float): Float =
+        if (channel <= 0.04045f) channel / 12.92f
+        else ((channel + 0.055f) / 1.055f).toDouble().pow(2.4).toFloat()
+    return 0.222495f * linearize(color.red) +
+        0.716895f * linearize(color.green) +
+        0.0606098f * linearize(color.blue)
+}
+
+private fun parseHexColorOrNull(hex: String): Color? {
+    val clean = hex.trim().removePrefix("#")
+    if (clean.length != 6 && clean.length != 8) return null
+    val parsed = clean.toLongOrNull(16) ?: return null
+    val argb = if (clean.length == 6) (0xFF000000L or parsed) else parsed
+    return Color(argb.toInt())
+}
+
+/**
+ * Exact adaptation of Apple Music 7.1.0 `Lli3$a.c` + `Lxa1$a.b`:
+ * - Prefers server-provided `artwork.bgColor` hex; falls back to dominant cover swatch.
+ * - Uses luminance threshold `0.43f` (`0x3edc28f6`) for `isDark`.
+ * - Dark artwork uses tone-mapped HSL (`s > 0.13`, `h/(1+0.11h)`, `s/(1+0.9s)`, `l >= 0.18`,
+ *   darken toward black by `lum * 0.25` if `lum > 0.15`).
+ * - Light artwork keeps a clean light tinted surface with dark charcoal foregrounds so status bar
+ *   icons (dark) and floating liquid glass buttons match the actual cover tone.
+ */
+fun extractAppleAlbumColorScheme(
+    seedKey: String,
+    bgColorHex: String = "",
+    bitmap: ImageBitmap? = null,
+    highContrast: Boolean = false,
+    cacheKey: String = seedKey,
+    fallbackBg: Color? = null,
+): AlbumColorScheme {
+    if (highContrast) {
+        return AlbumColorScheme(
+            isDark = true,
+            rawBg = Color(0xFF0E0E10),
+            topColor = Color(0xFF0E0E10),
+            midColor = Color(0xFF0E0E10),
+            bottomColor = Color(0xFF0E0E10),
+            onBackground = Color.White,
+            onMuted = Color.White.copy(alpha = 0.82f),
+            onSubtle = Color.White.copy(alpha = 0.68f),
+            divider = Color.White.copy(alpha = 0.24f),
+            glassContainer = Color(0xCC1E1E22),
+            actionSurface = Color.White.copy(alpha = 0.18f),
+            playContainer = Color.White,
+            playContent = Color(0xFF0E0E10),
+            overlayScrim = Color.White.copy(alpha = 0.08f),
+            isResolved = true,
+        )
+    }
+
+    val hexColor = parseHexColorOrNull(bgColorHex)
+    val sampledColor = if (hexColor == null) bitmap?.let(::sampleDominantSwatches)?.first else null
+    val freshReal = hexColor ?: sampledColor
+    if (freshReal != null) cacheAlbumRawColor(cacheKey, freshReal)
+    val cachedReal = if (freshReal == null) albumRawColorCache[cacheKey] else null
+    val isResolved = freshReal != null || cachedReal != null
+    // Never flash a random hash-derived palette while the real cover bitmap or metadata hex is still loading.
+    val raw = freshReal
+        ?: cachedReal
+        ?: fallbackBg
+        ?: FallbackPalettes[abs(seedKey.hashCode()) % FallbackPalettes.size].first
+
+    val rawLum = appleLuminance(raw)
+    val isDark = rawLum < 0.43f
+
+    val topBg: Color
+    val midBg: Color
+    val bottomBg: Color
+    if (isDark) {
+        val hsl = colorToHsl(raw)
+        var h = hsl[0]
+        var s = hsl[1]
+        var l = hsl[2]
+        if (s > 0.13f) {
+            h /= (1f + 0.11f * h)
+            s /= (1f + 0.9f * s)
+        }
+        if (l < 0.18f) l = 0.18f
+        var adjusted = hslToColor(h, s.coerceIn(0f, 1f), l.coerceIn(0f, 1f))
+        val adjLum = appleLuminance(adjusted)
+        if (adjLum > 0.15f) {
+            adjusted = blendColors(adjusted, Color.Black, (adjLum * 0.25f).coerceIn(0f, 0.55f))
+        }
+        topBg = adjusted
+        midBg = blendColors(adjusted, Color(0xFF141418), 0.34f)
+        bottomBg = blendColors(adjusted, Color(0xFF0B0B0D), 0.72f)
+    } else {
+        // Light artwork (e.g. white/cream/pastel covers): preserve Apple Music's clean bright header
+        // and fade smoothly into an off-white background with crisp dark typography & dark status bar.
+        val lightTop = blendColors(raw, Color.White, 0.18f)
+        topBg = lightTop
+        midBg = blendColors(lightTop, Color(0xFFF6F6F8), 0.58f)
+        bottomBg = Color(0xFFF6F6F8)
+    }
+
+    // Re-verify actual rendered top background luminance so status bar & glass buttons NEVER disagree.
+    val effectiveDark = appleLuminance(topBg) < 0.43f
+    val onBg = if (effectiveDark) Color.White else Color(0xFF141416)
+    val onMuted = onBg.copy(alpha = if (effectiveDark) 0.72f else 0.64f)
+    val onSubtle = onBg.copy(alpha = if (effectiveDark) 0.54f else 0.48f)
+    val divider = onBg.copy(alpha = if (effectiveDark) 0.14f else 0.12f)
+    val glassContainer = if (effectiveDark) {
+        Color.White.copy(alpha = 0.16f)
+    } else {
+        Color.Black.copy(alpha = 0.08f)
+    }
+    val actionSurface = if (effectiveDark) {
+        Color.White.copy(alpha = 0.16f)
+    } else {
+        Color.Black.copy(alpha = 0.07f)
+    }
+    val playContainer = if (effectiveDark) Color.White else Color(0xFF141416)
+    val playContent = if (effectiveDark) Color(0xFF141416) else Color.White
+    val scrimBase = if (effectiveDark) Color.White else Color.Black
+    val rawScrimAlpha = (0.02f + (appleLuminance(raw).coerceIn(0f, 1f) * 0.07f)).coerceIn(0.02f, 0.09f)
+    val scrimAlpha = if (effectiveDark) rawScrimAlpha else (rawScrimAlpha - 0.07f).coerceAtLeast(0f)
+
+    return AlbumColorScheme(
+        isDark = effectiveDark,
+        rawBg = raw,
+        topColor = topBg,
+        midColor = midBg,
+        bottomColor = bottomBg,
+        onBackground = onBg,
+        onMuted = onMuted,
+        onSubtle = onSubtle,
+        divider = divider,
+        glassContainer = glassContainer,
+        actionSurface = actionSurface,
+        playContainer = playContainer,
+        playContent = playContent,
+        overlayScrim = scrimBase.copy(alpha = scrimAlpha),
+        isResolved = isResolved,
+    )
 }
 
 /**

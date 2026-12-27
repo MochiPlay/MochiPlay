@@ -369,8 +369,7 @@ internal fun TrackPicker(store: AppStore, close: () -> Unit, list: Playlist? = n
     }
     val selected = list?.tracks ?: store.community.queue
     PickerSheet(text(Res.string.lists_add_music), close, search = {
-        MochiSearchBar(query, { query = it }, Modifier.fillMaxWidth(), text(Res.string.lists_search_hint),
-            text(Res.string.lists_cancel), onCancel = { query = "" })
+        SearchBox(query, text(Res.string.lists_search_hint), { query = it })
     }) {
         if (tracks.isEmpty()) item {
             Label(text(Res.string.lists_no_results), Modifier.fillMaxWidth().padding(vertical = 32.dp),

@@ -52,7 +52,7 @@ internal fun Browser.Feature(record: Record, image: String?, kicker: String) {
 @Composable
 private fun Browser.FeatureArtwork(record: Record, image: String?, kicker: String) {
     val artist = record.kind == Kind.ARTIST
-    Box(Modifier.fillMaxWidth().aspectRatio(.75f).clip(featureShape)
+    Box(Modifier.fillMaxWidth().refreshItem(record to image).aspectRatio(.75f).clip(featureShape)
         .background(Color(0xFF263449)).browseClick { open(record) }) {
         if (artist) {
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color(0xFF1D2535), Color(0xFF6682A3)))))
@@ -86,7 +86,7 @@ private fun Browser.FeatureArtwork(record: Record, image: String?, kicker: Strin
 @Composable
 internal fun Browser.EditorialBanner(path: String, song: Track) {
     val release = index.album(song)
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+    Column(Modifier.fillMaxWidth().refreshItem(path to song).clip(RoundedCornerShape(14.dp))
         .browseClick(menu = { app.menu(song) }) { if (release != null) open(release) else play(song) }
         .padding(12.dp)) {
         Label(listOf(text(Res.string.browse_editor_recommendation), song.genre).caption(),
@@ -103,7 +103,7 @@ internal fun Browser.EditorialBanner(path: String, song: Track) {
 
 @Composable
 internal fun Browser.BroadcastCard(station: Track) {
-    Box(Modifier.fillMaxWidth().aspectRatio(1.52f).clip(featureShape)
+    Box(Modifier.fillMaxWidth().refreshItem(station).aspectRatio(1.52f).clip(featureShape)
         .browseClick(text(Res.string.browse_listen_to, station.title), { app.menu(station) }) { play(station) }) {
         Art(station.cover, Modifier.matchParentSize(), 0.dp)
         Scrim()
@@ -133,7 +133,7 @@ internal fun ArtworkTile(
 ) {
     val centered = artist || pin
     val align = if (centered) TextAlign.Center else TextAlign.Start
-    Column(Modifier.fillMaxWidth().clip(albumShape).browseClick(menu = menu, onClick = click)) {
+    Column(Modifier.fillMaxWidth().refreshItem(Triple(title, subtitle, cover)).clip(albumShape).browseClick(menu = menu, onClick = click)) {
         Box(Modifier.fillMaxWidth().aspectRatio(if (landscape) 16f / 9 else 1f)
             .clip(if (artist) CircleShape else albumShape)) {
             Art(cover, Modifier.matchParentSize(), 0.dp)
@@ -172,7 +172,7 @@ internal fun Browser.RecordShelf(title: String, records: List<Record>, onOpen: (
 @Composable
 internal fun Browser.TrackShelf(title: String, tracks: List<Track>, onOpen: (() -> Unit)? = null) {
     val width = if (tracks.all { it.video }) {
-        if (size.desktop) size.cell(size.videoColumns) else (size.inner * .72f).coerceAtMost(310.dp)
+        if (size.desktop) size.cell(size.videoColumns) else (size.inner * .80f).coerceAtMost(360.dp)
     } else size.square
     Shelf(title, tracks.size, width, onOpen) { TrackTile(tracks[it], tracks) }
 }
@@ -200,7 +200,7 @@ internal fun Browser.SongRow(
     val extra = size.desktop && !compact && !album && !track.live
     val rowPadding = if (compact) 0.dp else size.edge
     val trailingShift = if (compact) 0.dp else trailingIconShift.coerceAtMost((rowPadding - 2.dp).coerceAtLeast(0.dp))
-    Row(Modifier.fillMaxWidth().padding(start = rowPadding, end = (rowPadding - trailingShift).coerceAtLeast(0.dp))
+    Row(Modifier.fillMaxWidth().refreshItem(track).padding(start = rowPadding, end = (rowPadding - trailingShift).coerceAtLeast(0.dp))
         .clip(RoundedCornerShape(if (compact) 10.dp else 7.dp))
         .browseClick(text(Res.string.browse_play_track, track.title), { app.menu(track) }) {
             if (onPlay == null) play(track, context) else onPlay()
@@ -256,7 +256,7 @@ private val swatches = listOf(0xFFBE3652, 0xFF795CCA, 0xFF009180, 0xFFBD7407,
 @Composable
 internal fun GenreTile(title: String, path: String?, position: Int, onOpen: () -> Unit) {
     val color = Color(swatches[position % swatches.size])
-    Box(Modifier.fillMaxWidth().aspectRatio(16f / 9).clip(RoundedCornerShape(12.dp)).background(color)
+    Box(Modifier.fillMaxWidth().refreshItem(title to path).aspectRatio(16f / 9).clip(RoundedCornerShape(12.dp)).background(color)
         .browseClick(onClick = onOpen)) {
         if (path != null) Art(path, Modifier.matchParentSize().graphicsLayer {
             compositingStrategy = CompositingStrategy.Offscreen

@@ -6,6 +6,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import ui.feice.mochi.basic.MochiBarIconButton
 import ui.feice.mochi.basic.MochiIconButton
 import ui.feice.mochi.basic.MochiButtonDefaults
 import ui.feice.mochi.basic.MochiDropdown
@@ -14,7 +15,12 @@ import ui.feice.mochi.basic.MochiItem
 import ui.feice.mochi.basic.MochiItemLayout
 import ui.feice.mochi.basic.MochiAlign
 import ui.feice.mochi.basic.Text as MochiText
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import ui.feice.mochi.basic.MochiDialog
+import ui.feice.mochi.basic.MochiDialogAction
+import ui.feice.mochi.basic.MochiDialogActionRole
+import dev.mochiplay.app.player.LyricsFontStatus
 import ui.feice.mochi.theme.LocalContentColor
 import ui.feice.mochi.theme.MochiTheme
 import ui.feice.mochi.theme.MochiDefaults
@@ -41,56 +47,65 @@ import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.MochiListSection
 
 @Composable
-fun SettingsScreen(store: AppStore, wide: Boolean, modifier: Modifier = Modifier, bottomPadding: Dp = 0.dp) {
-    val page = store.page
+fun SettingsScreen(store: AppStore, wide: Boolean, modifier: Modifier = Modifier, bottomPadding: Dp = 0.dp,
+                   page: PageId = store.page) {
     if (page != PageId.SETTINGS && page != PageId.ACCOUNT) return
     val account = page == PageId.ACCOUNT
     // Keep the active prompt mounted when resizing switches the page between one and two columns.
     var signingIn by remember(page, store.provider.id) { mutableStateOf(false) }
-    val settingsScroll = rememberScrollState()
-    val accountScroll = rememberScrollState()
+    val scroll = rememberScrollState()
     val backdrop = MochiDefaults.groupedBackground()
+    val collapse = dev.mochiplay.app.browse.rememberCollapseProgress(scroll)
     BoxWithConstraints(modifier.fillMaxSize().background(backdrop), contentAlignment = Alignment.TopCenter) {
         val split = wide && maxWidth >= 840.dp
-        val edge = if (wide && maxWidth >= 600.dp) 32.dp else if (maxWidth < 360.dp) 14.dp else 20.dp
+        val edge = if (wide && maxWidth >= 600.dp) 32.dp else if (maxWidth < 360.dp) 14.dp else 16.dp
         val gap = Arrangement.spacedBy(20.dp)
-        Column(Modifier.widthIn(max = if (split) 1160.dp else 740.dp).fillMaxSize()
-            .verticalScroll(if (account) accountScroll else settingsScroll)
-            .padding(start = edge, end = edge, top = 8.dp, bottom = bottomPadding + 32.dp), gap) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    MochiIconButton(onClick = { store.back() }, size = 48.dp,
+        Box(Modifier.widthIn(max = if (split) 1160.dp else 740.dp).fillMaxSize()) {
+            dev.mochiplay.app.browse.GlassTopBarScaffold(
+                edge = edge,
+                progress = collapse,
+                title = page.label,
+                leading = {
+                    MochiBarIconButton(
+                        onClick = { store.back() },
                         colors = MochiButtonDefaults.barColors(),
-                        modifier = Modifier.semantics { contentDescription = text(Res.string.settings_back) }) {
+                        modifier = Modifier.semantics { contentDescription = text(Res.string.settings_back) },
+                    ) {
                         val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-                        Glyph("chevron-forward", Modifier.scale(if (rtl) 1f else -1f, 1f), 24.dp, tint = LocalContentColor.current)
+                        Glyph("chevron-forward", Modifier.scale(if (rtl) 1f else -1f, 1f), 22.dp, tint = LocalContentColor.current)
                     }
-                }
-                MochiText(page.label, Modifier.semantics { heading() }, style = MochiTheme.textStyles.largeTitle,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-            key(page, store.provider.id, store.source.account, store.source.region) {
-                val first: @Composable () -> Unit = {
-                    if (account) AccountIdentity(store, onSignIn = { signingIn = true }) else {
-                        AccountAndTermsSettings(store)
-                        PlaybackSettings(store)
-                        DownloadSettings(store)
+                },
+            ) {
+                val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+                Column(Modifier.fillMaxSize()
+                    .verticalScroll(scroll)
+                    .padding(start = edge, end = edge, top = statusTop + 64.dp, bottom = bottomPadding + 32.dp), gap) {
+                    MochiText(page.label, Modifier.semantics { heading() }, style = dev.mochiplay.app.browse.pageTitleStyle(),
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    key(page, store.provider.id, store.source.account, store.source.region) {
+                        val first: @Composable () -> Unit = {
+                            if (account) AccountIdentity(store, onSignIn = { signingIn = true }) else {
+                                AccountAndTermsSettings(store)
+                                PlaybackSettings(store)
+                                DownloadSettings(store)
+                            }
+                        }
+                        val second: @Composable () -> Unit = {
+                            if (account) AccountServices(store) else {
+                                PersonalSettings(store)
+                                AppearanceSettings(store)
+                            }
+                        }
+                        if (split) {
+                            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(28.dp)) {
+                                Column(Modifier.weight(1f), gap) { first() }
+                                Column(Modifier.weight(1f), gap) { second() }
+                            }
+                        } else {
+                            first()
+                            second()
+                        }
                     }
-                }
-                val second: @Composable () -> Unit = {
-                    if (account) AccountServices(store) else {
-                        PersonalSettings(store)
-                        AppearanceSettings(store)
-                    }
-                }
-                if (split) {
-                    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(28.dp)) {
-                        Column(Modifier.weight(1f), gap) { first() }
-                        Column(Modifier.weight(1f), gap) { second() }
-                    }
-                } else {
-                    first()
-                    second()
                 }
             }
         }
@@ -197,8 +212,61 @@ private fun AppearanceSettings(store: AppStore) {
                 store.largeLyrics = it
                 store.persistSettings()
             }
+            LyricsFontSettingRow(store)
         }
     }
+}
+
+@Composable
+private fun LyricsFontSettingRow(store: AppStore) {
+    var confirmDownload by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    val status = store.lyricsFontStatus
+    val statusText = when (status) {
+        LyricsFontStatus.NotDownloaded -> "未下载"
+        is LyricsFontStatus.Downloading -> "下载中 ${(status.progress * 100).toInt()}%"
+        LyricsFontStatus.Ready -> "已下载"
+        is LyricsFontStatus.Failed -> "失败，点击重试"
+    }
+    MochiListRow(
+        title = "界面与歌词字体（Apple SF Pro）",
+        leading = { Glyph("text", tint = MochiTheme.colorScheme.primary) },
+        trailing = {
+            MochiText(
+                statusText,
+                style = MochiTheme.textStyles.subhead.copy(
+                    color = MochiTheme.colorScheme.onBackground.copy(alpha = 0.62f),
+                ),
+            )
+        },
+        onClick = {
+            when (status) {
+                LyricsFontStatus.NotDownloaded, is LyricsFontStatus.Failed -> confirmDownload = true
+                LyricsFontStatus.Ready -> confirmDelete = true
+                is LyricsFontStatus.Downloading -> Unit
+            }
+        },
+    )
+    MochiDialog(
+        visible = confirmDownload,
+        onDismissRequest = { confirmDownload = false },
+        title = "下载 Apple SF Pro 字体",
+        message = "将从 Apple 官方服务器（apple.com）下载 SF Pro Display 字体（约 1.7 MB，Regular/Medium/SemiBold/Bold），仅保存在本机，并统一应用到整个 App 的界面与歌词排版。中文字体与 Apple Music Android 原版一致，使用系统 CJK 字体。",
+        actions = persistentListOf(
+            MochiDialogAction("取消", MochiDialogActionRole.Cancel),
+            MochiDialogAction("同意并下载", MochiDialogActionRole.Primary) { store.downloadLyricsFont() },
+        ),
+    )
+    MochiDialog(
+        visible = confirmDelete,
+        onDismissRequest = { confirmDelete = false },
+        title = "移除 SF Pro 字体",
+        message = "删除本地缓存的 SF Pro Display 字体文件后，界面与歌词将回退至系统字体。",
+        actions = persistentListOf(
+            MochiDialogAction("取消", MochiDialogActionRole.Cancel),
+            MochiDialogAction("删除", MochiDialogActionRole.Destructive) { store.removeLyricsFont() },
+        ),
+    )
 }
 
 @Composable

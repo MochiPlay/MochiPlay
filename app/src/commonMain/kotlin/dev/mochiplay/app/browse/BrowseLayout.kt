@@ -63,19 +63,19 @@ internal class BrowseSize(width: Dp, wide: Boolean, val highContrast: Boolean, v
     val desktop = wide && width >= 600.dp
     val edge = when {
         desktop -> (width * .04f).coerceIn(26.dp, 60.dp)
-        width < 360.dp -> 16.dp
-        else -> 20.dp
+        width < 360.dp -> 14.dp
+        else -> 16.dp
     }
-    val gap = if (desktop) 18.dp else 12.dp
+    val gap = if (desktop) 18.dp else 10.dp
     val inner = (width - edge * 2).coerceAtLeast(1.dp)
     fun columns(target: Dp, minimum: Int = 2) = ((inner + gap) / (target + gap)).roundToInt().coerceAtLeast(minimum)
     fun cell(count: Int) = ((inner + gap) / count - gap).coerceAtLeast(1.dp)
     val squareColumns = if (desktop) columns(174.dp, 3) else if (inner > 460.dp) 3 else 2
     val videoColumns = if (desktop) columns(264.dp) else 2
-    val square = if (desktop) cell(squareColumns) else (inner * .445f).coerceAtMost(202.dp)
-    val portrait = if (desktop) cell(columns(237.dp, 2)) else (inner * .68f).coerceAtMost(292.dp)
-    val banner = if (desktop) cell(columns(420.dp)) else (inner * .925f).coerceAtMost(455.dp)
-    val songColumn = if (desktop) cell(columns(380.dp)) else (inner * .933f).coerceAtMost(430.dp)
+    val square = if (desktop) cell(squareColumns) else (inner * .465f).coerceAtMost(240.dp)
+    val portrait = if (desktop) cell(columns(237.dp, 2)) else (inner * .72f).coerceAtMost(340.dp)
+    val banner = if (desktop) cell(columns(420.dp)) else (inner * .96f).coerceAtMost(500.dp)
+    val songColumn = if (desktop) cell(columns(380.dp)) else (inner * .96f).coerceAtMost(480.dp)
 }
 
 internal val LocalBrowseSize = staticCompositionLocalOf<BrowseSize> { error("BrowseScreen provides layout metrics") }
@@ -85,6 +85,15 @@ internal val well: Color @Composable get() = LocalContentColor.current.copy(alph
 internal val accent: Color @Composable get() = MochiTheme.colorScheme.primary
 
 internal val trailingIconShift = 12.dp
+
+/** Unified Apple Music-aligned large title style used across Home, Library, and sub-pages. */
+@Composable
+internal fun pageTitleStyle() = MochiTheme.textStyles.largeTitle.copy(
+    fontSize = 34.sp,
+    lineHeight = 41.sp,
+    fontWeight = FontWeight.Bold,
+    letterSpacing = (-0.4).sp,
+)
 
 @Composable
 internal fun Label(

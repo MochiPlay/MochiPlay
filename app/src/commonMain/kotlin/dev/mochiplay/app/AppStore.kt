@@ -1,7 +1,11 @@
 package dev.mochiplay.app
 
 import androidx.compose.runtime.*
+import androidx.compose.ui.text.font.FontFamily
+import dev.mochiplay.app.browse.CatalogIndex
 import dev.mochiplay.app.offline.Downloads
+import dev.mochiplay.app.player.LyricsFontStatus
+import dev.mochiplay.app.player.LyricsFontStore
 import dev.mochiplay.provider.*
 import dev.mochiplay.i18n.*
 import kotlinx.coroutines.*
@@ -19,6 +23,10 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
     private var generation = 0L
     private var session: PlaybackSession = platform.player
     private var loadJob: Job? = null
+    private var browseJob: Job? = null
+    private val indexLock = Mutex()
+    private var libraryPending = false
+    private var libraryEdits = 0L
     private var sleepJob: Job? = null
     private val notifications = MutableSharedFlow<String?>(extraBufferCapacity = 1,
         onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
@@ -45,25 +53,104 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
                 I18n.useLanguage(target)
                 if (target == language) return@withLock
                 language = target
+                resetDisplaySession()
                 notifications.tryEmit(null)
                 if (consent) {
                     val terms = terms
                     if (!terms.isApplicable() || terms.version != readPref("terms")) refreshSession()
-                    else reload()
+                    else { reload(); refreshCurrentLyrics() }
                 }
             }
         }
     }
     private val prefix get() = "${provider.id}/${source.account}/${source.region}/"
     var consent by mutableStateOf(false); private set
-    var catalog by mutableStateOf(Catalog()); private set
+    internal var browseRevision by mutableIntStateOf(0); private set
+    internal var catalogIndex by mutableStateOf(CatalogIndex(Catalog())); private set
+    val catalog get() = catalogIndex.catalog
     val tracks get() = catalog.tracks
     var library by mutableStateOf(Library()); private set
     var community by mutableStateOf(Community()); private set
     var loading by mutableStateOf(false); private set
     var problem by mutableStateOf<String?>(null); private set
+    var immersiveStatusBarDark by mutableStateOf<Boolean?>(null)
+    val albumMetaCache = mutableStateMapOf<String, AlbumMeta>()
+    internal val displayOffline get() = network == Network.OFFLINE || source.scenario == "offline"
+    internal var displaySession by mutableStateOf(newDisplaySession()); private set
+    private var lyricRefresh: Job? = null
+
+    private fun newDisplaySession() = DisplaySession(
+        provider, DisplayScope(provider.id, source.account, source.region, language, provider.version),
+        openDisplayStorage(platform.filesDir, provider.id), { displayOffline }, ::can,
+    )
+
+    internal fun displayContentChanged() { browseRevision++ }
+
+    private fun resetDisplaySession(keepPlayingLyrics: Boolean = false) {
+        displaySession.retire()
+        lyricRefresh?.cancel()
+        albumMetaCache.clear()
+        if (!keepPlayingLyrics) { lyrics = null; lyricsLoadedForRef = null }
+        displaySession = newDisplaySession()
+    }
+
+    internal suspend fun clearDisplayCache(account: String? = null) {
+        val session = displaySession
+        if (account == null || account == source.account) session.retire()
+        session.clear(account)
+        if (session === displaySession && (account == null || account == source.account)) {
+            resetDisplaySession(keepPlayingLyrics = consent && lyrics != null)
+        }
+    }
+
+    suspend fun fetchAlbumMeta(key: String, title: String, artist: String, trackIds: List<String>): AlbumMeta? {
+        if (!consent) return null
+        try {
+            displaySession.album(title, artist, trackIds) { meta ->
+                if (albumMetaCache[key] != meta) {
+                    if (key !in albumMetaCache && albumMetaCache.size >= 128) albumMetaCache.remove(albumMetaCache.keys.first())
+                    albumMetaCache[key] = meta
+                    displayContentChanged()
+                }
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { /* Keep the album's own notes and palette on a miss. */ }
+        return albumMetaCache[key]
+    }
+
+    private suspend fun loadCurrentLyrics(track: Track) {
+        val session = displaySession
+        try {
+            session.lyrics(track) { data ->
+                if (current?.ref == track.ref) {
+                    lyrics = data
+                    lyricsLoadedForRef = track.ref
+                }
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { /* A failed lyrics request must not interrupt playback. */ }
+        if (session === displaySession && current?.ref == track.ref) lyricsLoadedForRef = track.ref
+    }
+
+    private fun refreshCurrentLyrics() {
+        val track = current ?: return
+        if (!consent) return
+        lyricRefresh?.cancel()
+        lyricRefresh = scope.launch(jobs) { loadCurrentLyrics(track) }
+    }
     var playback by mutableStateOf(PlaybackState()); private set
     var lyrics by mutableStateOf<LyricsData?>(null); private set
+    var lyricsLoadedForRef by mutableStateOf<MediaRef?>(null); private set
+    var preferredPlayerMode by mutableStateOf(
+        PlayerMode.entries.firstOrNull { it.name == prefs.get("preferredPlayerMode") } ?: PlayerMode.ART
+    )
+        private set
+
+    fun rememberPlayerMode(mode: PlayerMode) {
+        preferredPlayerMode = mode
+        prefs.set("preferredPlayerMode", mode.name)
+        playerMode = mode
+    }
     var seekSerial by mutableLongStateOf(0); private set
     var queue by mutableStateOf<List<Track>>(emptyList()); private set
     var queueIndex by mutableIntStateOf(-1); private set
@@ -88,12 +175,58 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
     var reduceMotion by mutableStateOf(prefs.get("reduceMotion").toBoolean())
     var highContrast by mutableStateOf(prefs.get("highContrast").toBoolean())
     var largeLyrics by mutableStateOf(prefs.get("largeLyrics").toBoolean())
+    var lyricsFontPrompted by mutableStateOf(prefs.get("lyricsFontPrompted").toBoolean())
+        private set
+    var lyricsFontStatus by mutableStateOf<LyricsFontStatus>(
+        if (LyricsFontStore.isInstalled(platform.filesDir)) LyricsFontStatus.Ready else LyricsFontStatus.NotDownloaded
+    )
+        private set
+    var lyricsFontFamily by mutableStateOf<FontFamily?>(LyricsFontStore.loadFontFamily(platform.filesDir))
+        private set
+
+    fun markLyricsFontPrompted() {
+        lyricsFontPrompted = true
+        prefs.set("lyricsFontPrompted", "true")
+    }
+
+    fun downloadLyricsFont() {
+        if (displayOffline) return toast(text(Res.string.offline_waiting_network))
+        if (lyricsFontStatus is LyricsFontStatus.Downloading) return
+        markLyricsFontPrompted()
+        lyricsFontStatus = LyricsFontStatus.Downloading(0f)
+        scope.launch {
+            val result = LyricsFontStore.downloadFromApple(platform.filesDir) { progress ->
+                scope.launch(Dispatchers.Main.immediate) {
+                    if (lyricsFontStatus is LyricsFontStatus.Downloading) {
+                        lyricsFontStatus = LyricsFontStatus.Downloading(progress)
+                    }
+                }
+            }
+            if (result.isSuccess) {
+                val loaded = LyricsFontStore.loadFontFamily(platform.filesDir)
+                lyricsFontFamily = loaded
+                lyricsFontStatus = if (loaded != null) LyricsFontStatus.Ready else LyricsFontStatus.Failed("字体加载失败")
+                if (loaded != null) notifications.tryEmit("已下载并启用 Apple SF Pro 字体")
+            } else {
+                lyricsFontStatus = LyricsFontStatus.Failed(result.exceptionOrNull()?.message ?: "下载失败")
+                notifications.tryEmit("SF Pro 字体下载失败：${result.exceptionOrNull()?.message ?: "网络错误"}")
+            }
+        }
+    }
+
+    fun removeLyricsFont() {
+        LyricsFontStore.delete(platform.filesDir)
+        lyricsFontFamily = null
+        lyricsFontStatus = LyricsFontStatus.NotDownloaded
+        notifications.tryEmit("已移除本地 SF Pro 字体")
+    }
     var autoDownload by mutableStateOf(false)
     var saveFavorites by mutableStateOf(true)
     var downloadPinned by mutableStateOf(false)
     var wifiQuality by mutableStateOf(Quality.HIGH)
     var mobileQuality by mutableStateOf(Quality.EFFICIENT)
     var downloadQuality by mutableStateOf(Quality.HIGH)
+    var spatialAudio by mutableStateOf(true)
     var chosen by mutableStateOf<AudioVariant?>(null); private set
     var sharingOutput by mutableStateOf(false)
     // Imported files work offline without belonging to a download queue.
@@ -107,11 +240,26 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
     }
 
     var pendingDownloads by mutableStateOf<List<Pair<Track, AudioVariant>>>(emptyList())
-    init { refreshSession() }
+    init {
+        refreshSession()
+        // Account restoration can finish after the initial (signed-out) terms check.
+        scope.launch {
+            provider.state.collect { s ->
+                if (s.account != source.account || s.region != source.region ||
+                    consent && readPref("terms") != provider.terms(s.region, language).version) {
+                    refreshSession()
+                } else {
+                    source = s
+                    if (!can(Action.STREAM_FORMAT)) playback = playback.copy(format = null)
+                    if (tab !in tabs) resetNavigation(tabs.first())
+                }
+            }
+        }
+    }
 
     fun readPref(key: String) = prefs.get(prefix + key)
     fun writePref(key: String, value: String) = prefs.set(prefix + key, value)
-    fun track(id: String) = tracks.firstOrNull { it.id == id }
+    fun track(id: String) = catalogIndex.track(id)
     fun status(action: Action, track: Track? = null): Availability {
         if (!consent) return Availability(Reason.TERMS, text(Res.string.app_accept_terms))
         if (track != null && track.ref.provider != provider.id) return Availability(Reason.NOT_APPLICABLE)
@@ -143,19 +291,28 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
         session = provider.playback?.session ?: platform.player
         session.volume(savedVolume)
         source = provider.state.value
-        catalog = Catalog(); library = Library(); community = Community(); lyrics = null
+        browseJob = null; libraryPending = false; resetDisplaySession()
+        catalogIndex = CatalogIndex(Catalog()); library = Library(); community = Community(); lyrics = null; lyricsLoadedForRef = null
         pendingDownloads = emptyList()
         problem = null; loading = false; notifications.tryEmit(null); sleepTarget = ""; sharingOutput = false
         queue = emptyList(); ordered = emptyList(); queueIndex = -1; seekSerial++; chosen = null
         shuffle = false; repeatMode = 0; autoplay = false; playback = PlaybackState(volume = savedVolume)
         consent = terms.let { it.isApplicable() && readPref("terms") == it.version }
-        resetNavigation(tabs.first())
+        onRouteChanged = {
+            if (consent) writePref("navigation", exportNavigation())
+        }
+        if (consent) {
+            restoreNavigation(readPref("navigation"), tabs.toSet(), tabs.first())
+        } else {
+            resetNavigation(tabs.first())
+        }
         if (!consent) return
         wifiRequired = readPref("wifiOnly") != "false"
         autoDownload = readPref("autoDownload").toBoolean(); downloadPinned = readPref("downloadPinned").toBoolean()
         saveFavorites = readPref("saveFavorites") != "false"
-        wifiQuality = preference("wifi", Quality.HIGH); mobileQuality = preference("mobile", Quality.EFFICIENT)
+        wifiQuality = preference("wifi", Quality.HIGH); mobileQuality = preference("mobile", Quality.HIGH)
         downloadQuality = preference("download", Quality.HIGH)
+        spatialAudio = readPref("spatialAudio") != "false"
         downloads.setNetwork(network, wifiOnly); downloads.bind(provider)
         val thisGeneration = generation
         session.onTransport = { event -> scope.launch {
@@ -169,16 +326,24 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
                 s.error?.let { if (problem != it) toast(it) }
             }
         } }
-        runAction { provider.state.collect { s ->
-            if (s.account != source.account || s.region != source.region || readPref("terms") != provider.terms(s.region,language).version) {
-                refreshSession()
-            } else {
-                source = s
-                if (!can(Action.STREAM_FORMAT)) playback = playback.copy(format = null)
-                if (tab !in tabs) resetNavigation(tabs.first())
-            }
-        } }
         provider.community?.let { service -> runAction { service.state.collect { community = it } } }
+        runAction {
+            downloads.items.map { rows -> rows.mapNotNull { row -> row.track.takeIf { row.saved != null } } }
+                .distinctUntilChanged().collect { local ->
+                    indexLock.withLock {
+                        val current = catalogIndex
+                        if (current.downloads != local) {
+                            catalogIndex = withContext(Dispatchers.Default) { CatalogIndex(current.source, local) }
+                            if (tracks.isNotEmpty()) { loading = false; problem = null }
+                        }
+                    }
+                }
+        }
+        runAction {
+            snapshotFlow { page }.drop(1).collect { destination ->
+                if (destination == PageId.HOME && !displayOffline && browseJob?.isActive != true) reload()
+            }
+        }
         reload(restore = true)
     }
     fun accept() {
@@ -192,34 +357,69 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
         consent = false
         prefs.removeScope(prefix)
         refreshSession()
-        scope.launch { runCatching { provider.disconnect() }.onFailure { toast(text(Res.string.app_cleanup_error, it.message ?: text(Res.string.app_failed))) } }
+        scope.launch {
+            clearDisplayCache()
+            runCatching { provider.disconnect() }.onFailure { toast(text(Res.string.app_cleanup_error, it.message ?: text(Res.string.app_failed))) }
+        }
     }
     fun reload(restore: Boolean = false) {
         if (!consent) return
-        loading = true; problem = null
-        runAction {
-            val requestGeneration = generation
+        browseJob?.cancel()
+        val locale = language
+        val editStamp = libraryEdits
+        val offline = displayOffline
+        loading = tracks.isEmpty(); problem = null
+        libraryPending = libraryPending || restore
+        browseJob = runAction {
             try {
-                val (data, personal) = withContext(Dispatchers.Default) {
-                    (provider.catalog?.load() ?: Catalog()) to (provider.library?.read() ?: Library())
-                }
-                catalog = data; library = personal
-                if (restore) {
-                    val ids = readPref("queue")?.let { Json.decodeFromString<List<String>>(it) }.orEmpty()
-                    val items = ids.mapNotNull(::track)
-                    val i = (readPref("index")?.toIntOrNull() ?: 0).coerceIn(0,items.lastIndex.coerceAtLeast(0))
-                    if (items.isNotEmpty() && can(Action.PLAY,items[i])) {
-                        queue = items; ordered = items; queueIndex = i
-                        load(items[i], readPref("position")?.toLongOrNull() ?: 0L, false)
+                provider.browseSnapshots(locale, refresh = !restore && tracks.isNotEmpty(), offline = offline)
+                    .flowOn(Dispatchers.Default)
+                    .collect { view ->
+                        if (provider.state.value.account != source.account || provider.state.value.region != source.region) return@collect
+                        if (view.partial && page !in listOf(PageId.HOME, PageId.DISCOVER, PageId.RADIO)) return@collect
+                        indexLock.withLock {
+                            val old = catalogIndex
+                            val previousLibrary = library
+                            val (index, libraryChanged) = withContext(Dispatchers.Default) {
+                                val next = if (view.catalog == old.source) old else CatalogIndex(view.catalog, old.downloads)
+                                next to (!view.partial && view.library != previousLibrary)
+                            }
+                            val applyLibrary = libraryChanged && libraryEdits == editStamp
+                            if (tracks.isNotEmpty() && (index !== old || applyLibrary)) browseRevision++
+                            catalogIndex = index
+                            if (applyLibrary) library = view.library
+                            if (!view.partial && libraryPending) {
+                                libraryPending = false
+                                if (queue.isEmpty()) restorePlayback()
+                            }
+                            if (tracks.isNotEmpty()) loading = false
+                        }
                     }
-                }
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { problem = e.message ?: text(Res.string.app_library_error) }
-            finally { if (requestGeneration == generation) loading = false }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val message = e.message ?: text(Res.string.app_library_error)
+                if (tracks.isEmpty()) problem = message else toast(message)
+            } finally {
+                if (currentCoroutineContext().isActive) loading = false
+            }
         }
     }
+
+    private fun restorePlayback() {
+        val ids = readPref("queue")?.let { Json.decodeFromString<List<String>>(it) }.orEmpty()
+        val savedIndex = readPref("index")?.toIntOrNull() ?: 0
+        val items = catalogIndex.resolve(ids)
+        if (items.isEmpty()) return
+        val index = ids.take(savedIndex.coerceAtLeast(0)).count { track(it) != null }.coerceAtMost(items.lastIndex)
+        if (!can(Action.PLAY, items[index])) return
+        queue = items; ordered = items; queueIndex = index
+        val position = if (items[index].id == ids.getOrNull(savedIndex)) readPref("position")?.toLongOrNull() else null
+        load(items[index], position ?: 0L, false)
+    }
+
     fun rememberPlayback() {
-        if (!consent) return
+        if (!consent || libraryPending && queue.isEmpty()) return
         writePref("queue", Json.encodeToString(queue.map { it.id })); writePref("index", queueIndex.toString())
         writePref("position", playback.positionMs.toString())
     }
@@ -230,18 +430,51 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
         prefs.set("tabStyle", tabStyle.name)
         prefs.set("reduceTransparency",reduceTransparency.toString())
         prefs.set("largeLyrics",largeLyrics.toString()); prefs.set("reduceMotion",reduceMotion.toString())
+        prefs.set("preferredPlayerMode", preferredPlayerMode.name)
         writePref("autoDownload",autoDownload.toString()); writePref("downloadPinned",downloadPinned.toString())
         writePref("saveFavorites", saveFavorites.toString())
         writePref("wifi",wifiQuality.name); writePref("mobile",mobileQuality.name); writePref("download",downloadQuality.name)
+        writePref("spatialAudio", spatialAudio.toString())
     }
-    fun updateNetwork(network: Network) { this.network = network; downloads.setNetwork(network,wifiOnly) }
+    fun setSpatialAudioEnabled(enabled: Boolean) {
+        if (spatialAudio == enabled) return
+        spatialAudio = enabled
+        writePref("spatialAudio", enabled.toString())
+        val t = current ?: return
+        if (network != Network.OFFLINE && can(Action.QUALITY, t) && readPref("${network.name}:${t.id}") == null) {
+            load(t, playback.positionMs, playback.playing)
+        }
+    }
+    fun updateNetwork(network: Network) {
+        val previous = this.network
+        this.network = network
+        downloads.setNetwork(network, wifiOnly)
+        if (previous == network || !consent || provider.imports != null) return
+        if (network == Network.OFFLINE) {
+            if (libraryPending) reload(restore = true) else browseJob?.cancel()
+        } else if (previous == Network.OFFLINE) {
+            reload()
+            refreshCurrentLyrics()
+        }
+    }
     fun setWifiOnly(enabled: Boolean) { wifiRequired = enabled; writePref("wifiOnly",enabled.toString()); downloads.setNetwork(network,enabled) }
     private fun preference(key: String, default: Quality) = Quality.entries.find { it.name == readPref(key) } ?: default
     private fun preferred(t: Track, quality: Quality, offline: Boolean): AudioVariant? {
         val variants = t.variants.filter { if (offline) it.offline else it.stream }
         val selected = readPref("${if (offline) "download" else network.name}:${t.id}")
-        return variants.find { it.id == selected } ?: variants.find { it.format.quality == quality }
-            ?: variants.firstOrNull()
+        variants.find { it.id == selected }?.let { return it }
+        if (spatialAudio) {
+            variants.firstOrNull { it.format.spatial == Spatial.ATMOS }?.let { return it }
+            variants.firstOrNull { it.format.spatial == Spatial.DOLBY_AUDIO }?.let { return it }
+        }
+        val pool = if (spatialAudio) variants else variants.filter {
+            it.format.spatial != Spatial.ATMOS && it.format.spatial != Spatial.DOLBY_AUDIO
+        }.ifEmpty { variants }
+        return pool.find { it.format.quality == quality }
+            ?: pool.filter { (it.format.quality?.ordinal ?: Int.MAX_VALUE) <= quality.ordinal }
+                .maxByOrNull { it.format.quality?.ordinal ?: -1 }
+            ?: pool.minByOrNull { it.format.quality?.ordinal ?: Int.MAX_VALUE }
+            ?: pool.firstOrNull()
     }
     fun selectVariant(variant: AudioVariant) {
         val t = current ?: return
@@ -263,24 +496,33 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
         queueIndex = index; load(t)
     }
     private fun load(t: Track, start: Long = 0, play: Boolean = true, explicit: AudioVariant? = null) {
-        loadJob?.cancel(); lyrics = null; chosen = null; seekSerial++
+        loadJob?.cancel(); lyrics = null; lyricsLoadedForRef = null; chosen = null; seekSerial++
         val p = provider
         val local = if (can(Action.OFFLINE_PLAY,t)) downloads.file(t) else null
         session.pause()
         playback = PlaybackState(t.ref,start,t.durationMs,buffering = true,volume = playback.volume)
         loadJob = runAction {
             try {
-                val fromDisk = local?.takeIf { explicit == null && (network == Network.OFFLINE || page == PageId.DOWNLOADS || source.scenario == "offline") }
-                if (fromDisk == null && network == Network.OFFLINE && p.imports == null) error(text(Res.string.app_no_copy))
-                val variant = fromDisk?.second ?: explicit ?: if (can(Action.QUALITY,t)) preferred(t,if (network == Network.CELLULAR) mobileQuality else wifiQuality,false) else null
+                // Re-query the live transport so a stale connectivity callback can never falsely block playback.
+                val liveNetwork = if (source.scenario == "offline") Network.OFFLINE else platform.initialNetwork.also {
+                    if (it != network) updateNetwork(it)
+                }
+                val fromDisk = local?.takeIf { explicit == null || explicit.id == it.second.id }
+                if (fromDisk == null && liveNetwork == Network.OFFLINE && p.imports == null) error(text(Res.string.app_no_copy))
+                val variant = fromDisk?.second ?: explicit ?: if (can(Action.QUALITY,t)) preferred(t,if (liveNetwork == Network.CELLULAR) mobileQuality else wifiQuality,false) else null
                 val target = fromDisk?.first ?: withContext(Dispatchers.Default) { p.playback?.resolve(t,variant) } ?: error(text(Res.string.app_play_error))
                 currentCoroutineContext().ensureActive()
                 chosen = variant
                 session.load(PlayRequest(t,target,variant,start,play))
                 if (play && can(Action.HISTORY)) update(Action.HISTORY) { lib -> lib.copy(history = (listOf(t.id) + lib.history.filterNot { it == t.id }).take(100)) }
-                if (can(Action.LYRICS,t)) lyrics = withContext(Dispatchers.Default) { p.lyrics?.read(t) }
+                loadCurrentLyrics(t)
+                lyricsLoadedForRef = t.ref
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { playback = playback.copy(buffering = false, error = e.message); throw e }
+            catch (e: Exception) {
+                lyricsLoadedForRef = t.ref
+                playback = playback.copy(buffering = false, error = e.message)
+                throw e
+            }
         }
     }
     fun toggle() {
@@ -349,12 +591,22 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
 
     internal fun writeLibrary(action: Action, change: (Library) -> Library, afterSave: () -> Unit = {}) {
         if (!checkAccess(action)) return
+        if (displayOffline && provider.imports == null && action != Action.HISTORY) {
+            toast(text(Res.string.offline_waiting_network))
+            return
+        }
         val service = provider.library ?: return
         runAction {
+            if (libraryPending) {
+                browseJob?.join()
+                if (libraryPending) return@runAction toast(text(Res.string.app_library_error))
+            }
             lock.withLock {
+                if (displayOffline && provider.imports == null && action != Action.HISTORY) return@runAction
                 if (!checkAccess(action)) return@runAction
                 val candidate = change(library)
                 library = withContext(Dispatchers.Default) { service.update(action, candidate) }
+                libraryEdits++
             }
             afterSave()
         }
@@ -406,7 +658,9 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
                 } finally { transferring = false }
                 return@runAction
             }
+            val signedOut = if (action == Action.SIGN_OUT) value.ifBlank { source.account } else null
             provider.account?.perform(action,value)
+            if (signedOut != null) scope.launch { clearDisplayCache(signedOut) }
             if (action == Action.REDEEM) toast(text(Res.string.app_redeemed))
             if (action == Action.RECOMMENDATIONS && value in listOf("auto","lossy","normal","offline","fail")) {
                 updateNetwork(if (value == "offline") Network.OFFLINE else Network.WIFI)

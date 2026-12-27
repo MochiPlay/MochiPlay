@@ -576,6 +576,8 @@ fun PlayerBottomToolbar(
     onOutputClick: () -> Unit,
     onQueueClick: () -> Unit,
     modifier: Modifier = Modifier,
+    lyricsSelected: Boolean = activeMode == NowPlayingMode.LYRICS,
+    lyricsUnavailable: Boolean = false,
     canLyrics: Boolean = true,
     canOutput: Boolean = true,
     canQueue: Boolean = true,
@@ -591,19 +593,28 @@ fun PlayerBottomToolbar(
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        val lyricsActive = activeMode == NowPlayingMode.LYRICS
+        // Selected + unavailable: keep selected pill in dimmed disabled visual state, yet still
+        // clickable so tapping again cancels the remembered Lyrics preference.
+        val lyricsDimmedSelected = lyricsSelected && lyricsUnavailable
+        val lyricsButtonEnabled = canLyrics || lyricsSelected
         ToolbarToggleCircle(
-            active = lyricsActive,
-            enabled = canLyrics,
+            active = lyricsSelected,
+            enabled = lyricsButtonEnabled,
+            dimmed = lyricsDimmedSelected,
             size = buttonSize,
             palette = palette,
-            contentDescription = if (!canLyrics) text(Res.string.player_lyrics_none_track) else if (lyricsActive) text(Res.string.player_lyrics_hide) else text(Res.string.player_lyrics_show),
+            contentDescription = when {
+                lyricsDimmedSelected -> text(Res.string.player_lyrics_none_track)
+                !canLyrics -> text(Res.string.player_lyrics_none_track)
+                lyricsSelected -> text(Res.string.player_lyrics_hide)
+                else -> text(Res.string.player_lyrics_show)
+            },
             onClick = onLyricsClick
         ) {
-            if (lyricsActive) {
+            if (lyricsSelected) {
                 LyricsActiveIcon(
-                    bubbleColor = palette.pillSelectedContent,
-                    quoteColor = palette.pillSelectedSurface,
+                    bubbleColor = palette.pillSelectedContent.copy(alpha = if (lyricsDimmedSelected) 0.55f else 1f),
+                    quoteColor = palette.pillSelectedSurface.copy(alpha = if (lyricsDimmedSelected) 0.55f else 1f),
                     size = sideIconSize
                 )
             } else {
@@ -675,15 +686,21 @@ private fun ToolbarToggleCircle(
     palette: PlayerThemePalette,
     contentDescription: String,
     onClick: () -> Unit,
+    dimmed: Boolean = false,
     content: @Composable () -> Unit
 ) {
+    val container = when {
+        active && dimmed -> palette.pillSelectedSurface.copy(alpha = palette.pillSelectedSurface.alpha * 0.45f)
+        active -> palette.pillSelectedSurface
+        else -> Color.Transparent
+    }
     MochiIconButton(
         onClick = onClick,
         enabled = enabled,
         size = size,
         style = MochiButtonStyle.Text,
         colors = MochiButtonDefaults.colors(MochiButtonStyle.Text).copy(
-            container = if (active) palette.pillSelectedSurface else Color.Transparent
+            container = container
         ),
         modifier = Modifier.semantics {
             selected = active

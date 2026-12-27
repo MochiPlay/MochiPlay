@@ -2,12 +2,14 @@ package dev.mochiplay.app.browse
 
 import dev.mochiplay.i18n.*
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.mochiplay.app.PageId
 import dev.mochiplay.provider.*
@@ -35,12 +37,12 @@ internal fun LazyListScope.sectionPage(b: Browser, ui: SectionUi) = with(b) {
     var people = false
     when (key) {
         "SONGS" -> tracks = savedSongs
-        "ARTISTS" -> { records = index.artists.filter { artist -> artist.tracks.any { it.id in library.saved } }; people = true }
-        "ALBUMS" -> records = index.albums.filter { album -> album.tracks.any { it.id in library.saved } }
+        "ARTISTS" -> { records = index.artists.filter { artist -> artist.tracks.any { it.id in libraryIds } }; people = true }
+        "ALBUMS" -> records = index.albums.filter { album -> album.tracks.any { it.id in libraryIds } }
         "HISTORY" -> tracks = history
         "FAVORITES" -> tracks = favorites
-        "VIDEOS" -> tracks = index.videos.filter { arg != "library" || it.id in library.saved }
-        "recent" -> { title = text(Res.string.browse_recently_added); tracks = saved }
+        "VIDEOS" -> tracks = index.videos.filter { arg != "library" || it.id in libraryIds }
+        "recent" -> { title = text(Res.string.browse_recently_added); records = recentLibraryRecords(saved, index) }
         "new-albums" -> { title = text(Res.string.browse_new_albums); records = index.newAlbums }
         "new-songs" -> { title = text(Res.string.browse_best_new_songs); tracks = index.newSongs }
         "artists" -> { title = text(Res.string.browse_artists); records = index.artists; people = true }
@@ -87,22 +89,34 @@ internal fun LazyListScope.sectionPage(b: Browser, ui: SectionUi) = with(b) {
             SearchBox(ui.filter, text(Res.string.browse_filter), onText = { ui.filter = it })
         }
     }
+    val isLibraryAZ = key == "ALBUMS" || key == "ARTISTS" || key == "SONGS"
+    val effectiveSort = if (ui.sorting == "default" && isLibraryAZ) "title" else ui.sorting
     val filter = ui.filter.trim()
     if (records.isNotEmpty()) {
         val filtered = records.filter { it.title.contains(filter, true) || it.subtitle.contains(filter, true) }
-        val sorted = when (ui.sorting) {
-            "title" -> filtered.sortedBy { it.title.lowercase() }
-            "artist" -> filtered.sortedBy { it.subtitle.lowercase() }
+        val sorted = when (effectiveSort) {
+            "title" -> filtered.sortedBy { sectionSortKey(it.title) }
+            "artist" -> filtered.sortedBy { sectionSortKey(it.subtitle) }
             else -> filtered
         }
         if (sorted.isEmpty()) item { EmptyPage("search", text(Res.string.browse_no_results)) }
-        tiles(sorted, size, size.squareColumns) { RecordTile(it) }
+        else if (isLibraryAZ && (effectiveSort == "title" || effectiveSort == "artist")) {
+            val grouped = sorted.groupBy {
+                sectionInitial(if (effectiveSort == "artist") it.subtitle else it.title)
+            }.entries.sortedBy { (letter, _) -> if (letter == "#") "￿" else letter }
+            grouped.forEach { (letter, group) ->
+                item("sec-rec-$letter") { AzSectionHeader(letter, size.edge, hairline) }
+                tiles(group, size, size.squareColumns) { RecordTile(it) }
+            }
+        } else {
+            tiles(sorted, size, size.squareColumns) { RecordTile(it) }
+        }
     } else {
         val filtered = tracks.filter { it.title.contains(filter, true) || it.artist.contains(filter, true) || it.album.contains(filter, true) }
-        val sorted = when (ui.sorting) {
-            "title" -> filtered.sortedBy { it.title.lowercase() }
-            "artist" -> filtered.sortedBy { it.artist.lowercase() }
-            "album" -> filtered.sortedBy { it.album.lowercase() }
+        val sorted = when (effectiveSort) {
+            "title" -> filtered.sortedBy { sectionSortKey(it.title) }
+            "artist" -> filtered.sortedBy { sectionSortKey(it.artist) }
+            "album" -> filtered.sortedBy { sectionSortKey(it.album) }
             "date" -> filtered.sortedByDescending { it.year }
             "rating" -> filtered.sortedByDescending { library.ratings[it.id] }
             else -> filtered
@@ -112,6 +126,54 @@ internal fun LazyListScope.sectionPage(b: Browser, ui: SectionUi) = with(b) {
             PlayButtons(sorted, Modifier.padding(horizontal = size.edge).padding(bottom = 15.dp))
         }
         if (route.page == PageId.VIDEOS) tiles(sorted, size, if (size.desktop) size.videoColumns else 1) { TrackTile(it, sorted) }
-        else songRows(b, sorted)
+        else if (isLibraryAZ && (effectiveSort == "title" || effectiveSort == "artist" || effectiveSort == "album")) {
+            val grouped = sorted.groupBy {
+                val value = when (effectiveSort) {
+                    "artist" -> it.artist
+                    "album" -> it.album
+                    else -> it.title
+                }
+                sectionInitial(value)
+            }.entries.sortedBy { (letter, _) -> if (letter == "#") "￿" else letter }
+            grouped.forEach { (letter, group) ->
+                item("sec-trk-$letter") { AzSectionHeader(letter, size.edge, hairline) }
+                songRows(b, group)
+            }
+        } else songRows(b, sorted)
+    }
+}
+
+private fun sectionSortKey(raw: String): String {
+    val trimmed = raw.trim()
+    val stripped = when {
+        trimmed.startsWith("The ", ignoreCase = true) -> trimmed.substring(4)
+        trimmed.startsWith("An ", ignoreCase = true) -> trimmed.substring(3)
+        trimmed.startsWith("A ", ignoreCase = true) -> trimmed.substring(2)
+        else -> trimmed
+    }.trim()
+    return stripped.lowercase()
+}
+
+private fun sectionInitial(raw: String): String {
+    val key = sectionSortKey(raw)
+    val ch = key.firstOrNull() ?: return "#"
+    return when {
+        ch in 'a'..'z' -> ch.uppercase()
+        ch in '0'..'9' -> "#"
+        ch.isLetter() -> ch.uppercase()
+        else -> "#"
+    }
+}
+
+@Composable
+private fun Browser.AzSectionHeader(
+    letter: String,
+    edge: androidx.compose.ui.unit.Dp,
+    dividerColor: androidx.compose.ui.graphics.Color,
+) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = edge).padding(top = 12.dp, bottom = 6.dp)) {
+        Label(letter, size = 15, color = accent, weight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        Box(Modifier.fillMaxWidth().height(0.5.dp).background(dividerColor))
     }
 }

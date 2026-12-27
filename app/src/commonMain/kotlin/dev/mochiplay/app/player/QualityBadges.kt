@@ -39,10 +39,17 @@ import ui.feice.mochi.theme.MochiDefaults
 import dev.mochiplay.app.PanelHeader
 import dev.mochiplay.i18n.*
 import dev.mochiplay.app.resources.Res as ArtRes
+import dev.mochiplay.app.resources.ic_disclosure_dolby
+import dev.mochiplay.app.resources.ic_disclosure_lossless
+import dev.mochiplay.app.resources.ic_nowplaying_dolby_atmos
+import dev.mochiplay.app.resources.ic_nowplaying_dolby_audio
 import dev.mochiplay.app.resources.ic_nowplaying_lossless
+import dev.mochiplay.app.resources.ic_product_header_dolby_atmos_horizontal
+import dev.mochiplay.app.resources.ic_product_header_dolby_atmos_wide
+import dev.mochiplay.app.resources.ic_product_header_dolby_audio_horizontal
+import dev.mochiplay.app.resources.ic_product_header_dolby_audio_wide
 import dev.mochiplay.app.resources.ic_product_header_lossless
 import dev.mochiplay.app.resources.ic_product_header_lossless_wide
-import dev.mochiplay.app.resources.ic_disclosure_lossless
 import dev.mochiplay.app.resources.songcredits_lossless
 import org.jetbrains.compose.resources.painterResource
 import dev.mochiplay.provider.AudioFormat
@@ -106,6 +113,38 @@ fun LosslessWaveformIcon(
     }
     Image(painter, null, modifier.then(scale),
         colorFilter = if (placement == BadgePlacement.CREDITS) null else ColorFilter.tint(color))
+}
+
+@Composable
+fun DolbyBadgeIcon(
+    atmos: Boolean,
+    modifier: Modifier = Modifier,
+    color: Color = Color.White,
+    height: Dp = 12.dp,
+    placement: BadgePlacement = BadgePlacement.INLINE_PLAYER
+) {
+    val wide = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width >= 600.dp.roundToPx() }
+    val (asset, ratio) = when (placement) {
+        BadgePlacement.SHEET_HERO -> ArtRes.drawable.ic_disclosure_dolby to (85f / 52f)
+        BadgePlacement.INLINE_PLAYER -> if (atmos) {
+            ArtRes.drawable.ic_nowplaying_dolby_atmos to (83f / 15f)
+        } else {
+            ArtRes.drawable.ic_nowplaying_dolby_audio to (78f / 15f)
+        }
+        BadgePlacement.ALBUM_HEADER, BadgePlacement.CREDITS -> if (atmos) {
+            if (wide) ArtRes.drawable.ic_product_header_dolby_atmos_wide to (96f / 18f)
+            else ArtRes.drawable.ic_product_header_dolby_atmos_horizontal to (81f / 15f)
+        } else {
+            if (wide) ArtRes.drawable.ic_product_header_dolby_audio_wide to (81f / 13f)
+            else ArtRes.drawable.ic_product_header_dolby_audio_horizontal to (72f / 13f)
+        }
+    }
+    Image(
+        painter = painterResource(asset),
+        contentDescription = null,
+        modifier = modifier.size(height * ratio, height),
+        colorFilter = ColorFilter.tint(color)
+    )
 }
 
 /**
@@ -231,21 +270,36 @@ fun QualityBadge(
         Modifier.clearAndSetSemantics { contentDescription = label }
     }
 
+    val isDolbyBadge = kind == QualityBadgeKind.DolbyAtmos || kind == QualityBadgeKind.DolbyAudio
+    val effectiveHPad = if (isDolbyBadge && placement == BadgePlacement.INLINE_PLAYER) 2.dp else hPad
     val boxMod = modifier
         .then(clickMod)
         .let { m ->
             if (surfaceColor != Color.Transparent) m.background(surfaceColor, shape) else m
         }
-        .padding(horizontal = hPad, vertical = vPad)
+        .padding(horizontal = effectiveHPad, vertical = vPad)
 
     val innerContent: @Composable () -> Unit = {
-        Row(
+        val isDolby = isDolbyBadge
+        val atmos = kind == QualityBadgeKind.DolbyAtmos
+        if (isDolby && placement != BadgePlacement.SHEET_HERO) {
+            val dolbyHeight = when (placement) {
+                BadgePlacement.INLINE_PLAYER -> 14.5.dp
+                BadgePlacement.ALBUM_HEADER -> 15.dp
+                BadgePlacement.CREDITS -> 15.dp
+                BadgePlacement.SHEET_HERO -> 18.dp
+            }
+            DolbyBadgeIcon(atmos = atmos, color = contentColor, height = dolbyHeight, placement = placement)
+        } else Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (placement == BadgePlacement.SHEET_HERO) 10.dp else 4.dp)
         ) {
             when (kind) {
                 QualityBadgeKind.Lossless, QualityBadgeKind.HiResLossless -> {
                     LosslessWaveformIcon(color = contentColor, height = iconHeight, placement = placement)
+                }
+                QualityBadgeKind.DolbyAtmos, QualityBadgeKind.DolbyAudio -> {
+                    DolbyBadgeIcon(atmos = atmos, color = contentColor, height = iconHeight, placement = BadgePlacement.SHEET_HERO)
                 }
                 QualityBadgeKind.Surround -> {
                     Glyph("audio-lines", tint = contentColor, size = iconHeight + 2.dp)
@@ -262,9 +316,7 @@ fun QualityBadge(
                         )
                     )
                 }
-                QualityBadgeKind.DolbyAtmos, QualityBadgeKind.DolbyAudio -> Unit
             }
-            val isDolby = kind == QualityBadgeKind.DolbyAtmos || kind == QualityBadgeKind.DolbyAudio
             Text(
                 text = label,
                 color = contentColor,
@@ -547,8 +599,9 @@ fun QualityInfoContent(
             MochiListSection(header = text(Res.string.player_quality_section_variants), colors = listColors) {
                 variants.forEach { variant ->
                     val title = variant.label?.takeIf { it.isNotBlank() }
-                        ?: variant.format.spatial?.takeIf { it != Spatial.STEREO }?.label
+                        ?: variant.format.spatial?.takeIf { it == Spatial.ATMOS || it == Spatial.DOLBY_AUDIO }?.label
                         ?: variant.format.quality?.label
+                        ?: variant.format.spatial?.takeIf { it != Spatial.STEREO }?.label
                         ?: text(Res.string.player_quality_standard_variant)
                     val tags = buildList {
                         add(variant.format.summaryLine())

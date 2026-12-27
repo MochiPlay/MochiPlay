@@ -2,6 +2,7 @@ package dev.mochiplay.app
 
 import android.Manifest
 import android.app.Application
+import java.io.File
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.Context
@@ -39,6 +40,7 @@ class AndroidPlatform(private val app: Application) : Platform {
     internal val playback = AndroidPlayback(app)
     override val player: PlaybackSession get() = playback
     override val filesDir: String = app.filesDir.absolutePath
+    init { CoverCache.setCacheDir(File(app.filesDir, "covers")) }
     private val documents = MusicDocuments(app)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var host: Host? = null

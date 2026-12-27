@@ -24,16 +24,18 @@ fun Glyph(name: String, modifier: Modifier = Modifier, size: Dp = 22.dp,
     MochiIonicon(name, modifier, if (filled) MochiIconStyle.Filled else MochiIconStyle.Outline, tint, size)
 }
 
-internal expect suspend fun decodeCover(path: String): ImageBitmap?
+internal val LocalCoverNetwork = compositionLocalOf { true }
+internal expect suspend fun decodeCover(path: String, allowNetwork: Boolean): ImageBitmap?
 private val coverCache = linkedMapOf<String, ImageBitmap>()
 private var pixels = 0L
 
 @Composable
-fun Art(path: String?, modifier: Modifier = Modifier, radius: Dp = 8.dp) {
+fun rememberCoverBitmap(path: String?): ImageBitmap? {
     var bitmap by remember(path) { mutableStateOf(path?.let { coverCache[it] }) }
-    LaunchedEffect(path) {
+    val allowNetwork = LocalCoverNetwork.current
+    LaunchedEffect(path, allowNetwork) {
         if (!path.isNullOrBlank() && bitmap == null) {
-            val decoded = decodeCover(path) ?: return@LaunchedEffect
+            val decoded = decodeCover(path, allowNetwork) ?: return@LaunchedEffect
             if (path !in coverCache) {
                 coverCache[path] = decoded
                 pixels += decoded.width.toLong() * decoded.height
@@ -45,8 +47,13 @@ fun Art(path: String?, modifier: Modifier = Modifier, radius: Dp = 8.dp) {
             bitmap = coverCache[path]
         }
     }
+    return bitmap
+}
+
+@Composable
+fun Art(path: String?, modifier: Modifier = Modifier, radius: Dp = 8.dp) {
+    val image = rememberCoverBitmap(path)
     val shape = RoundedCornerShape(radius)
-    val image = bitmap
     if (image == null) Box(modifier.clip(shape).background(MochiTheme.colorScheme.surfaceVariant),contentAlignment = Alignment.Center) {
         Glyph("musical-notes", tint = MochiTheme.colorScheme.onSurfaceVariant.copy(.45f))
     } else Image(image, null, modifier.clip(shape), contentScale = ContentScale.Crop)

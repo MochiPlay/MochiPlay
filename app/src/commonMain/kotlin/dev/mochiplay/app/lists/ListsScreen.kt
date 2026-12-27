@@ -37,15 +37,16 @@ import dev.mochiplay.provider.*
 import kotlinx.collections.immutable.toImmutableList
 
 @Composable
-fun ListsScreen(store: AppStore, wide: Boolean, modifier: Modifier = Modifier, bottomPadding: Dp = 0.dp) {
+fun ListsScreen(store: AppStore, wide: Boolean, modifier: Modifier = Modifier, bottomPadding: Dp = 0.dp,
+                route: Route = store.currentRoute) {
     BoxWithConstraints(modifier) {
-        val size = BrowseSize(maxWidth, wide, store.highContrast, store.reduceMotion)
+        val size = BrowseSize(maxWidth, wide, store.highContrast, ui.feice.mochi.anim.mochiReduceMotion())
         CompositionLocalProvider(LocalBrowseSize provides size) {
-            key(store.provider.id, store.source.account, store.page, store.arg) {
-                when (store.page) {
+            key(route) {
+                when (route.page) {
                     PageId.PLAYLISTS -> LibraryLists(store, bottomPadding)
                     PageId.PLAYLIST -> {
-                        val list = store.library.lists.find { it.id == store.arg }
+                        val list = store.library.lists.find { it.id == route.arg }
                         if (list != null) PlaylistDetail(store, list, bottomPadding)
                         else Column(Modifier.fillMaxSize()) {
                             TopLine(store)
@@ -169,11 +170,11 @@ internal fun ListBarMenu(
 }
 
 @Composable
-internal fun TopLine(store: AppStore, trailing: @Composable RowScope.() -> Unit = {}) {
+internal fun TopLine(store: AppStore, modifier: Modifier = Modifier, trailing: @Composable RowScope.() -> Unit = {}) {
     val m = LocalBrowseSize.current
     val backLabel = text(Res.string.lists_back)
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = m.edge, vertical = 4.dp).heightIn(min = 52.dp),
+        modifier.fillMaxWidth().padding(horizontal = m.edge, vertical = 4.dp).heightIn(min = 52.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         MochiBarIconButton(
@@ -193,7 +194,7 @@ internal fun LargeTitle(text: String) {
         text,
         Modifier.padding(horizontal = LocalBrowseSize.current.edge).padding(top = 6.dp, bottom = 14.dp)
             .semantics { heading() },
-        style = MochiTheme.textStyles.largeTitle,
+        style = pageTitleStyle(),
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
     )
@@ -277,8 +278,8 @@ private fun LibraryLists(store: AppStore, bottom: Dp) {
     val folders = store.can(Action.FOLDERS)
     val create = store.can(Action.CREATE_LIST)
     val social = store.can(Action.SOCIAL)
-    val index = remember(store.catalog) { CatalogIndex(store.catalog, store.tracks) }
-    val browser = Browser(store, index, m)
+    val index = store.catalogIndex
+    val browser = Browser(store, index, m, Route(PageId.PLAYLISTS))
     val menuItems = buildList {
         listOf(
             text(Res.string.lists_recently_added),
@@ -296,8 +297,23 @@ private fun LibraryLists(store: AppStore, bottom: Dp) {
         }
     }
     val sortFoldersLabel = text(Res.string.lists_sort_folders)
-    Column(Modifier.fillMaxSize()) {
-        TopLine(store) {
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val collapse = rememberCollapseProgress(listState)
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    GlassTopBarScaffold(
+        edge = m.edge,
+        progress = collapse,
+        title = text(Res.string.lists_playlists),
+        leading = {
+            val backLabel = text(Res.string.lists_back)
+            MochiBarIconButton(
+                onClick = { store.back() },
+                modifier = Modifier.semantics { contentDescription = backLabel },
+            ) {
+                Arrow(back = true, tint = LocalContentColor.current, size = 22.dp)
+            }
+        },
+        trailing = {
             if (social || create) {
                 MochiBarGroup {
                     if (social) {
@@ -327,8 +343,9 @@ private fun LibraryLists(store: AppStore, bottom: Dp) {
             } else {
                 ListBarMenu(menuItems, label = sortFoldersLabel)
             }
-        }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottom + 24.dp)) {
+        },
+    ) {
+        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(top = statusTop + 60.dp, bottom = bottom + 24.dp)) {
             item {
                 LargeTitle(text(Res.string.lists_playlists))
                 if (lib.folders.isNotEmpty()) {
@@ -359,7 +376,7 @@ private fun LibraryLists(store: AppStore, bottom: Dp) {
             }
             tiles(lists, m, m.squareColumns, 22.dp) { list ->
                 ChoiceContext(browser.recordOptions(index.record(list), includeOpen = true)) {
-                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).browseClick {
+                    Column(Modifier.fillMaxWidth().refreshItem(list).clip(RoundedCornerShape(10.dp)).browseClick {
                         store.go(PageId.PLAYLIST, list.id)
                     }) {
                         ListCover(store, list, Modifier.fillMaxWidth())

@@ -29,11 +29,11 @@ internal object CoverCache {
      * Resolves a local file path, `file://` URI, or `http(s)://` URL to a readable local [File].
      * Remote covers are fetched with timeouts, redirect validation, size limits, and disk caching.
      */
-    fun resolve(path: String): File? {
+    fun resolve(path: String, allowNetwork: Boolean): File? {
         val trimmed = path.trim()
         if (trimmed.isEmpty()) return null
         if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
-            return fetchRemote(trimmed)
+            return fetchRemote(trimmed, allowNetwork)
         }
         val file = runCatching {
             if (trimmed.startsWith("file:", ignoreCase = true)) File(URI(trimmed)) else File(trimmed)
@@ -41,7 +41,7 @@ internal object CoverCache {
         return file.takeIf { it.isFile && it.length() > 0L }
     }
 
-    private fun fetchRemote(url: String): File? {
+    private fun fetchRemote(url: String, allowNetwork: Boolean): File? {
         val dir = cacheDir()
         val key = sha256Hex(url)
         val cached = File(dir, "$key.img")
@@ -49,6 +49,7 @@ internal object CoverCache {
             cached.setLastModified(System.currentTimeMillis())
             return cached
         }
+        if (!allowNetwork) return null
         val lock = inFlight.computeIfAbsent(key) { Any() }
         return try {
             synchronized(lock) {

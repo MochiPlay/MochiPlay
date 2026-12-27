@@ -55,7 +55,7 @@ internal fun Browser.libraryState(): LibraryUi {
 
 @Composable
 internal fun Browser.LibraryActions(ui: LibraryUi) {
-    val barColors = MochiButtonDefaults.barColors().copy(container = well, content = LocalContentColor.current)
+    val barColors = MochiButtonDefaults.barColors()
     if (ui.edit) {
         val doneColors = MochiButtonDefaults.barColors().copy(container = accent, content = MochiTheme.colorScheme.onPrimary)
         MochiBarIconButton(
@@ -128,8 +128,9 @@ internal fun LazyListScope.libraryPage(b: Browser, ui: LibraryUi) = with(b) {
         } else NavLine(title, glyph) { app.go(route.page, route.arg) }
     }
     if (saved.isNotEmpty()) {
+        val recentAlbums = recentLibraryRecords(saved, index)
         item { SectionTitle(text(Res.string.browse_recently_added), { section("recent") }) }
-        tiles(saved.take(20), size, size.squareColumns) { track -> TrackTile(track, saved) }
+        tiles(recentAlbums.take(20), size, size.squareColumns) { record -> RecordTile(record) }
     } else if (library.lists.isEmpty()) item {
         EmptyPage("albums", text(Res.string.browse_empty_library)) {
             if (app.can(Action.DISCOVER)) BrowseTextButton({ app.go(PageId.DISCOVER) }) { Label(text(Res.string.browse_explore)) }
@@ -138,6 +139,49 @@ internal fun LazyListScope.libraryPage(b: Browser, ui: LibraryUi) = with(b) {
 }
 
 private val Route.key get() = "$page:$arg"
+
+/**
+ * Apple Music Android "Recently Added" groups library additions by album/collection
+ * instead of repeating individual tracks from the same album.
+ */
+internal fun recentLibraryRecords(saved: List<Track>, index: CatalogIndex): List<Record> {
+    if (saved.isEmpty()) return emptyList()
+    val albumsByTitle = index.albums.associateBy { it.title }
+    val seen = LinkedHashSet<String>()
+    return buildList {
+        for (track in saved) {
+            val key = track.album.takeIf { it.isNotBlank() }?.let { "album:$it" } ?: "track:${track.id}"
+            if (!seen.add(key)) continue
+            if (track.album.isNotBlank()) {
+                val match = albumsByTitle[track.album]
+                if (match != null) add(match)
+                else add(
+                    Record(
+                        title = track.album,
+                        subtitle = track.artist,
+                        cover = track.cover,
+                        tracks = saved.filter { it.album == track.album },
+                        page = PageId.ALBUM,
+                        arg = track.album,
+                        kind = Kind.ALBUM,
+                    ),
+                )
+            } else {
+                add(
+                    Record(
+                        title = track.title,
+                        subtitle = track.artist,
+                        cover = track.cover,
+                        tracks = listOf(track),
+                        page = PageId.ALBUM,
+                        arg = track.album,
+                        kind = Kind.SONG,
+                    ),
+                )
+            }
+        }
+    }
+}
 
 private fun Browser.pinnedRecord(key: String): Record? {
     val arg = key.substringAfter(':')

@@ -27,6 +27,8 @@
     <string name="settings_off">关闭</string>
     <string name="settings_minutes">%1$s 分钟</string>
     <string name="settings_autoplay">自动续播</string>
+    <string name="settings_spatial_audio">沉浸环绕声</string>
+    <string name="settings_spatial_audio_note">开启时优先播放杜比全景声 / 杜比音频，高于默认音质规则；关闭时按音质规则选择。播放时仍可手动切换。</string>
     <string name="settings_quality">音频质量</string>
     <string name="settings_automatic">自动</string>
     <string name="settings_wifi">Wi-Fi 播放音质</string>
