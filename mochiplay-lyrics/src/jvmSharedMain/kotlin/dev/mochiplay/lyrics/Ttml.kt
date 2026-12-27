@@ -9,74 +9,26 @@ import org.xml.sax.SAXException
 import org.xml.sax.helpers.DefaultHandler
 
 /** Read a paragraph at a time plus Apple Music iTunesMetadata translations/transliterations. No DTD/network entity. */
-internal actual fun readTtml(source: String): Sheet {
+internal actual fun readTtml(source: String, preferredLanguage: String?): Sheet {
     if (source.contains("<!DOCTYPE")) return Sheet(emptyList())
-    val handler = TtmlHandler()
+    val handler = TtmlHandler(preferredLanguage)
     return try {
         val parser = SAXParserFactory.newInstance().newSAXParser()
         parser.parse(InputSource(StringReader(source)), handler)
-        val bestTranslation = selectLocalizedTrack(handler.translations, Locale.getDefault())
-        val bestTransliteration = selectLocalizedTrack(handler.transliterations, Locale.getDefault())
-        val resolved = if (bestTranslation == null && bestTransliteration == null) {
-            handler.cues
-        } else {
-            handler.cues.map { cue ->
-                val key = cue.itunesKey
-                val tr = if (key != null) bestTranslation?.lines?.get(key) else null
-                val ro = if (key != null) bestTransliteration?.lines?.get(key) else null
-                val finalTr = cue.translation ?: tr?.takeUnless { it.equals(cue.text, ignoreCase = true) }
-                val finalTrLang = if (cue.translation != null) cue.translationLanguage else bestTranslation?.lang
-                val finalRo = cue.romanization ?: ro?.takeUnless { it.equals(cue.text, ignoreCase = true) }
-                val finalRoLang = if (cue.romanization != null) cue.romanizationLanguage else bestTransliteration?.lang
-                cue.copy(
-                    translation = finalTr,
-                    translationLanguage = finalTrLang,
-                    romanization = finalRo,
-                    romanizationLanguage = finalRoLang,
-                )
-            }
-        }
-        Sheet(resolved, handler.duration)
+        localizedSheet(handler.cues, handler.duration, handler.translations, handler.transliterations,
+            preferredLanguage ?: Locale.getDefault().toLanguageTag(),
+        )
     } catch (_: SAXException) {
         Sheet(emptyList())
     }
-}
-
-private class LocalizedTrackData(
-    val lang: String?,
-    val type: String?,
-    val lines: MutableMap<String, String> = mutableMapOf(),
-)
-
-private fun selectLocalizedTrack(tracks: List<LocalizedTrackData>, locale: Locale): LocalizedTrackData? {
-    val usable = tracks.filter { !it.type.equals("replacement", ignoreCase = true) && it.lines.isNotEmpty() }
-    if (usable.isEmpty()) return null
-    val fullTag = locale.toLanguageTag().lowercase()
-    val lang = locale.language.lowercase()
-    val script = locale.script.lowercase()
-    val country = locale.country.lowercase()
-
-    // Exact BCP-47 match
-    usable.firstOrNull { it.lang?.lowercase() == fullTag }?.let { return it }
-    // Simplified/Traditional Chinese heuristic matching Apple Music preferences
-    if (lang == "zh") {
-        val wantTrad = script == "hant" || country in setOf("tw", "hk", "mo")
-        val preferred = if (wantTrad) listOf("zh-hant", "zh-tw", "zh-hk", "zh") else listOf("zh-hans", "zh-cn", "zh-sg", "zh")
-        for (p in preferred) {
-            usable.firstOrNull { it.lang?.lowercase() == p || it.lang?.lowercase()?.startsWith("$p-") == true }?.let { return it }
-        }
-    }
-    // Language prefix match (e.g., "en-US" -> "en")
-    usable.firstOrNull { it.lang?.lowercase()?.substringBefore('-') == lang }?.let { return it }
-    // Fallback to the first available localized track
-    return usable.first()
 }
 
 private sealed interface Part
 private class Literal(val text: StringBuilder = StringBuilder()) : Part
 private class Element(name: String, attributes: Attributes, parent: Element?) : Part {
     val tag = name.substringAfterLast(':')
-    val lang: String? = attributes["lang"] ?: parent?.lang
+    val ownLanguage: String? = attributes["lang"]
+    val lang: String? = ownLanguage ?: parent?.lang
     val agent: String? = attributes["agent"] ?: parent?.agent
     val itunesKey: String? = attributes["key"]
     val forKey: String? = attributes["for"]
@@ -96,14 +48,14 @@ private operator fun Attributes.get(key: String): String? {
     return null
 }
 
-private class TtmlHandler : DefaultHandler() {
+private class TtmlHandler(private val preferredLanguage: String?) : DefaultHandler() {
     val cues = mutableListOf<Cue>()
-    val translations = mutableListOf<LocalizedTrackData>()
-    val transliterations = mutableListOf<LocalizedTrackData>()
+    val translations = mutableListOf<LocalizedTrack>()
+    val transliterations = mutableListOf<LocalizedTrack>()
     var duration: Long? = null
     private val stack = ArrayDeque<Element>()
     private var paragraph: Element? = null
-    private var activeLocalizedTrack: LocalizedTrackData? = null
+    private var activeLocalizedTrack: LocalizedTrack? = null
     private var localizedText: Element? = null
 
     override fun resolveEntity(publicId: String?, systemId: String?): InputSource = throw SAXException("External entity")
@@ -118,12 +70,12 @@ private class TtmlHandler : DefaultHandler() {
             localizedText != null -> parent?.children?.add(element)
             element.tag == "p" -> paragraph = element
             element.tag == "translation" && parent?.tag == "translations" -> {
-                val track = LocalizedTrackData(element.lang, element.type)
+                val track = LocalizedTrack(element.ownLanguage ?: parent.ownLanguage, element.type)
                 translations += track
                 activeLocalizedTrack = track
             }
             element.tag == "transliteration" && parent?.tag == "transliterations" -> {
-                val track = LocalizedTrackData(element.lang, element.type)
+                val track = LocalizedTrack(element.lang, element.type)
                 transliterations += track
                 activeLocalizedTrack = track
             }
@@ -145,7 +97,7 @@ private class TtmlHandler : DefaultHandler() {
         val element = stack.removeLast()
         when {
             element === paragraph -> {
-                element.emit(cues, LyricsVoice.Lead, null, null, element.itunesKey)
+                element.emit(cues, LyricsVoice.Lead, null, null, element.itunesKey, preferredLanguage)
                 paragraph = null
             }
             element === localizedText -> {
@@ -195,6 +147,7 @@ private fun Element.emit(
     parentStart: Long?,
     parentEnd: Long?,
     inheritedKey: String?,
+    preferredLanguage: String?,
 ) {
     val voice = if (role == "x-bg") LyricsVoice.Background else inheritedVoice
     val text = StringBuilder()
@@ -207,7 +160,12 @@ private fun Element.emit(
             is Literal -> text.appendLiteral(part, node.preserveSpace)
             is Element -> when {
                 part.tag == "br" -> text.append('\n')
-                part.role == "x-translation" -> translation = part
+                part.role == "x-translation" -> {
+                    val rank = translationRank(part.ownLanguage, preferredLanguage)
+                    if (rank > 0 && (translation == null || rank > translationRank(translation?.ownLanguage, preferredLanguage))) {
+                        translation = part
+                    }
+                }
                 part.role == "x-roman" || part.role == "x-romanization" || part.role == "x-transliteration" -> romanization = part
                 part.role == "x-bg" || (part.agent != null && part.agent != agent) -> otherParts.add(part)
                 else -> {
@@ -235,10 +193,10 @@ private fun Element.emit(
         }
         out += Cue(
             content, from, until, ranges, lang, agent, voice,
-            translation?.annotation(), translation?.lang,
+            translation?.annotation(), translation?.ownLanguage,
             romanization?.annotation(), romanization?.lang,
             itunesKey = if (voice == LyricsVoice.Lead) key else null,
         )
     }
-    for (part in otherParts) part.emit(out, voice, from, until, null)
+    for (part in otherParts) part.emit(out, voice, from, until, null, preferredLanguage)
 }

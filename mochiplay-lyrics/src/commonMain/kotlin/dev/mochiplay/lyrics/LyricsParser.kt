@@ -18,7 +18,7 @@ internal data class Cue(
 
 internal data class TimedSpan(val start: Int, val end: Int, val startMs: Long, val endMs: Long?)
 internal data class Sheet(val cues: List<Cue>, val durationMs: Long? = null, val offsetMs: Long = 0)
-internal expect fun readTtml(source: String): Sheet
+internal expect fun readTtml(source: String, preferredLanguage: String?): Sheet
 internal expect fun graphemeBoundaries(text: String): IntArray
 
 object LyricsParser {
@@ -40,13 +40,15 @@ object LyricsParser {
         format: LyricsFormat = LyricsFormat.Auto,
         translation: String? = null,
         romanization: String? = null,
+        preferredLanguage: String? = null,
     ): LyricsDocument {
-        val sheet = read(text, format)
+        val sheet = read(text, format, preferredLanguage)
         val duration = durationMs?.takeIf { it > 0 } ?: sheet.durationMs?.takeIf { it > 0 }
-        val translations = translation?.let { Sidecar(read(it, LyricsFormat.Auto)) }
-        val pronunciations = romanization?.let { Sidecar(read(it, LyricsFormat.Auto)) }
+        val translations = translation?.let { Sidecar(read(it, LyricsFormat.Auto, preferredLanguage)) }
+        val pronunciations = romanization?.let { Sidecar(read(it, LyricsFormat.Auto, preferredLanguage)) }
         val sorted = sheet.cues.sortedBy { it.startMs }
         val agents = sheet.cues.mapNotNull { it.agent }.distinct()
+        val cjk = sheet.cues.mapNotNull { cjkHint(it.text) }.distinct().singleOrNull()
         val lines = buildList {
             var next = 0
             for ((index, cue) in sorted.withIndex()) {
@@ -61,7 +63,7 @@ object LyricsParser {
                     cue.endMs ?: sorted.getOrNull(next)?.startMs ?: duration?.takeIf { it > start } ?: Long.MAX_VALUE
                 }
                 if (end != null && (end <= start || end <= 0)) continue
-                val translated = translations?.take(start)
+                val translated = translations?.take(start)?.takeIf { translationRank(it.language, preferredLanguage) > 0 }
                 val phonetic = pronunciations?.take(start)
                 add(
                     LyricsLine(
@@ -69,14 +71,16 @@ object LyricsParser {
                         startMs = start?.coerceAtLeast(0),
                         endMs = end,
                         words = if (start != null && end != null) cue.words(start.coerceAtLeast(0), end) else emptyList(),
-                        language = cue.language,
+                        language = lyricsLanguage(cue.text, cue.language, cjk),
                         agent = cue.agent,
                         side = if (cue.agent != null && agents.indexOf(cue.agent) % 2 == 1) LyricsSide.Right else LyricsSide.Left,
                         voice = cue.voice,
                         translation = translated?.text ?: cue.translation,
-                        translationLanguage = translated?.language ?: cue.translationLanguage,
+                        translationLanguage = lyricsLanguage(translated?.text ?: cue.translation.orEmpty(),
+                            if (translated != null) translated.language else cue.translationLanguage, null),
                         romanization = phonetic?.text ?: cue.romanization,
-                        romanizationLanguage = phonetic?.language ?: cue.romanizationLanguage,
+                        romanizationLanguage = lyricsLanguage(phonetic?.text ?: cue.romanization.orEmpty(),
+                            if (phonetic != null) phonetic.language else cue.romanizationLanguage, null),
                     ),
                 )
             }
@@ -90,10 +94,10 @@ object LyricsParser {
         fun take(start: Long?): Cue? = (rows[start] ?: rows[null])?.let { if (it.hasNext()) it.next() else null }
     }
 
-    private fun read(text: String, format: LyricsFormat): Sheet {
+    private fun read(text: String, format: LyricsFormat, preferredLanguage: String?): Sheet {
         val source = text.removePrefix("\uFEFF").trim()
         return when {
-            format == LyricsFormat.Ttml || format == LyricsFormat.Auto && source.startsWith('<') && root.containsMatchIn(source) -> readTtml(source)
+            format == LyricsFormat.Ttml || format == LyricsFormat.Auto && source.startsWith('<') && root.containsMatchIn(source) -> readTtml(source, preferredLanguage)
             format == LyricsFormat.Lrc || format == LyricsFormat.Auto && tag.containsMatchIn(source) -> lrc(source)
             else -> Sheet(source.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.map { Cue(it) }.toList())
         }
@@ -118,7 +122,8 @@ object LyricsParser {
                 val spans = mutableListOf<TimedSpan>()
                 val text = StringBuilder()
                 var from = 0
-                var wordStart: Long? = null
+                // Enhanced LRC may use the square-bracket timestamp for the first word.
+                var wordStart: Long? = if (marker.containsMatchIn(body)) times.first() else null
                 fun appendUntil(to: Int, end: Long?) {
                     val start = text.length
                     text.append(body, from, to)
@@ -182,6 +187,16 @@ internal fun parseClock(raw: String): Long? {
     return hours * 3_600_000L + minutes * 60_000L + whole * 1000L + fractionMs(seconds)
 }
 
+private fun IntArray.lowerBound(value: Int): Int {
+    var low = 0
+    var high = size
+    while (low < high) {
+        val middle = (low + high) ushr 1
+        if (this[middle] < value) low = middle + 1 else high = middle
+    }
+    return low
+}
+
 private fun Cue.words(startMs: Long, endMs: Long): List<LyricsWord> {
     if (spans.isEmpty()) return emptyList()
     val boundaries = graphemeBoundaries(text)
@@ -196,8 +211,8 @@ private fun Cue.words(startMs: Long, endMs: Long): List<LyricsWord> {
             while (to > from && text[to - 1].isWhitespace()) to--
             if (from == to) continue
             // A timing mark inside a combining sequence must not split that grapheme.
-            val first = boundaries.binarySearch(from).let { if (it < 0) -it - 1 else it }
-            val last = boundaries.binarySearch(to).let { if (it < 0) -it - 1 else it }
+            val first = boundaries.lowerBound(from)
+            val last = boundaries.lowerBound(to)
             if (first < last) add(LyricsWord(startTime, endTime, boundaries[first], boundaries[last], first, last))
         }
     }

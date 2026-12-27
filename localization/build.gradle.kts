@@ -6,6 +6,7 @@ plugins {
     id("com.android.kotlin.multiplatform.library")
     id("org.jetbrains.compose")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("com.bitsycore.compose-desktop-native.bridge")
 }
 
 compose.resources {
@@ -116,6 +117,7 @@ kotlin {
         androidResources { enable = true }
     }
     jvm("desktop")
+    mingwX64()
     sourceSets {
         commonMain {
             kotlin.srcDir(generateLanguageIndex)

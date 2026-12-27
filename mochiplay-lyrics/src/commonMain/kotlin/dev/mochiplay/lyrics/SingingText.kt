@@ -11,12 +11,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -26,6 +28,8 @@ import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.round
 
+internal expect fun DrawScope.drawSweep(layout: TextLayoutResult, brush: Brush, shadow: Shadow?, bounds: Rect)
+
 /** Keep one shaped, accessible paragraph. Only the draw pass observes playback frames. */
 @Composable
 internal fun SingingText(
@@ -34,14 +38,15 @@ internal fun SingingText(
     active: Boolean,
     textStyle: TextStyle,
     style: LyricsStyle,
+    text: AnnotatedString = AnnotatedString(line.text),
 ) {
     if (!active || line.words.isEmpty()) {
-        BasicText(line.text, Modifier.fillMaxWidth(), style = textStyle)
+        BasicText(text, Modifier.fillMaxWidth(), style = textStyle)
         return
     }
-    var result by remember(line, textStyle) { mutableStateOf<TextLayoutResult?>(null) }
+    var result by remember(line, text, textStyle) { mutableStateOf<TextLayoutResult?>(null) }
     val measurer = rememberTextMeasurer()
-    val highlight = remember(line, time, textStyle, style, measurer) {
+    val highlight = remember(line, text, time, textStyle, style, measurer) {
         Modifier.drawWithCache {
             val layout = result ?: return@drawWithCache onDrawWithContent { drawContent() }
             val karaoke = KaraokeLayout(line, layout, style, measurer, 30.dp.toPx(), 2.dp.toPx(), 5.dp.toPx())
@@ -49,9 +54,9 @@ internal fun SingingText(
         }
     }
     BasicText(
-        line.text,
+        text,
         Modifier.fillMaxWidth().then(highlight),
-        style = textStyle.copy(color = Color.Transparent),
+        style = textStyle,
         onTextLayout = { result = it },
     )
 }
@@ -71,13 +76,15 @@ private class Fragment(
 ) {
     var clipLeft = left
     var clipRight = right
+    var scalePivot = 0f
+    var scaleDelta = 0f
 }
 
 private class VisualLine(val top: Float, val baseline: Float, val bottom: Float) {
     val fragments = mutableListOf<Fragment>()
 }
 
-private class KaraokeLayout(
+internal class KaraokeLayout(
     private val line: LyricsLine,
     private val layout: TextLayoutResult,
     private val style: LyricsStyle,
@@ -95,6 +102,8 @@ private class KaraokeLayout(
         VisualLine(layout.getLineTop(index), layout.getLineBaseline(index), layout.getLineBottom(index))
     }
     private val sweep: Sweep
+    private val edgeCache = FloatArray(line.words.size) { Float.NaN }
+    private var edgePosition = Long.MIN_VALUE
 
     init {
         val boundaries = graphemeBoundaries(line.text)
@@ -124,7 +133,10 @@ private class KaraokeLayout(
                     // Measure only eligible held letters. An isolated glyph can glow outside its
                     // bounds without bleeding the adjacent letters through a paragraph clip.
                     val isolated = note?.let {
-                        measurer.measure(line.text.substring(from, boundaries[glyph + 1]), layout.layoutInput.style)
+                        measurer.measure(
+                            layout.layoutInput.text.subSequence(from, boundaries[glyph + 1]),
+                            layout.layoutInput.style,
+                        )
                     }
                     row.fragments += Fragment(index, letter, rtl, widths[index], box.left, box.right, onset, note, isolated)
                     widths[index] += box.width
@@ -145,10 +157,46 @@ private class KaraokeLayout(
                 parts[i].clipLeft = boundary
             }
             parts.last().clipRight = layout.size.width + glow
+            // Only the physical run can grow. Sweep offsets include all previous rows of a
+            // wrapped word, so using them as a scale origin would push later rows off screen.
+            var start = 0
+            while (start < parts.size) {
+                val first = parts[start]
+                var end = start + 1
+                while (end < parts.size && parts[end].word == first.word) end++
+                val note = first.note
+                if (note != null) {
+                    val last = parts[end - 1]
+                    val width = last.right - first.left
+                    val roomLeft = (first.left - first.clipLeft.coerceAtLeast(0f)).coerceAtLeast(0f)
+                    val roomRight = (last.clipRight.coerceAtMost(layout.size.width.toFloat()) - last.right).coerceAtLeast(0f)
+                    val growth = minOf(width * note.scaleDelta, roomLeft + roomRight)
+                    if (growth > 0f) {
+                        val left = minOf(roomLeft, maxOf(growth / 2, growth - roomRight))
+                        for (i in start until end) {
+                            parts[i].scalePivot = first.left + width * left / growth
+                            parts[i].scaleDelta = growth / width
+                        }
+                    }
+                }
+                start = end
+            }
         }
     }
 
+    private fun edge(word: Int, position: Long): Float {
+        if (position != edgePosition) {
+            edgeCache.fill(Float.NaN)
+            edgePosition = position
+        }
+        val cached = edgeCache[word]
+        if (!cached.isNaN()) return cached
+        return sweep.edge(word, position).also { edgeCache[word] = it }
+    }
+
     fun DrawScope.drawLyrics(position: Long) {
+        // A wrapped word can have many fragments. Reuse its sweep within a frame instead of
+        // repeatedly walking the connected timestamp chain for every grapheme fragment.
         for (row in rows) {
             val parts = row.fragments
             if (parts.isEmpty()) {
@@ -162,7 +210,7 @@ private class KaraokeLayout(
                 val elapsed = position - part.onset
                 val raised = !style.reduceMotion && elapsed >= 1_200
                 val sung = position >= end
-                val distance = sweep.edge(part.word, position) - sweep.offsets[part.word] - part.offset
+                val distance = edge(part.word, position) - sweep.offsets[part.word] - part.offset
                 val half = sweep.feather * 0.5f
                 val color = when {
                     style.reduceMotion -> if (elapsed >= 0) lit else unlit
@@ -172,7 +220,7 @@ private class KaraokeLayout(
                 }
                 val amount = if (style.reduceMotion) 0f else syllableLift(elapsed)
                 val strength = part.note?.strength(elapsed, part.letter) ?: 0f
-                val zoom = 1f + strength * (part.note?.scaleDelta ?: 0f)
+                val zoom = 1f + strength * part.scaleDelta
                 val shadow = if (strength > 0.01f) Shadow(
                     color = lit.copy(alpha = lit.alpha * strength * 0.5f),
                     blurRadius = glow,
@@ -189,8 +237,8 @@ private class KaraokeLayout(
                             if ((age >= 0) != (color == lit)) break
                         } else if (color == lit) {
                             if (age < 1_200 || position < line.words[next.word].endMs ||
-                                sweep.edge(next.word, position) < sweep.offsets[next.word] + next.offset + next.right - next.left + half) break
-                        } else if (age >= 0 || sweep.edge(next.word, position) > sweep.offsets[next.word] + next.offset - half) break
+                                edge(next.word, position) < sweep.offsets[next.word] + next.offset + next.right - next.left + half) break
+                        } else if (age >= 0 || edge(next.word, position) > sweep.offsets[next.word] + next.offset - half) break
                         right = next.clipRight
                         i++
                     }
@@ -206,17 +254,7 @@ private class KaraokeLayout(
                     if (isolated == null) {
                         clipRect(part.clipLeft, row.top, right, row.bottom)
                     } else {
-                        // Expand the letter spacing around the word's center as its glyphs grow.
-                        val width = sweep.offsets[part.word + 1] - sweep.offsets[part.word]
-                        val start = part.left - part.offset
-                        val pivot = when {
-                            start < width * 0.07f -> 0f
-                            start + width * 1.07f > layout.size.width -> width
-                            else -> width * 0.5f
-                        }
-                        val shift = (center - start - pivot) * (zoom - 1f)
-                        translate(shift, 0f)
-                        scale(zoom, zoom, Offset(center, row.baseline))
+                        scale(zoom, zoom, Offset(part.scalePivot, row.baseline))
                     }
                     translate(origin.x, origin.y)
                 }) {
@@ -226,8 +264,9 @@ private class KaraokeLayout(
                     } else {
                         val x = edge - origin.x
                         val brush = Brush.horizontalGradient(if (part.rtl) reverse else forward, x - half, x + half)
-                        // The layout's transparent BasicText color would otherwise zero the brush alpha.
-                        drawText(source, brush = brush, alpha = 1f, shadow = shadow)
+                        val bounds = if (isolated == null) Rect(part.clipLeft, row.top, right, row.bottom)
+                        else Rect(-glow * 3, -glow * 3, source.size.width + glow * 3, source.size.height + glow * 3)
+                        drawSweep(source, brush, shadow, bounds)
                     }
                 }
             }

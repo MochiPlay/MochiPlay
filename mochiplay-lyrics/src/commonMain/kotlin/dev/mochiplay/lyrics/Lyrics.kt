@@ -85,4 +85,5 @@ data class LyricsStyle(
     val color: Color = Color.White,
     val reduceMotion: Boolean = false,
     val highContrast: Boolean = false,
+    val fonts: LyricsFonts? = null,
 )

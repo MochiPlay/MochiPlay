@@ -57,7 +57,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
@@ -215,16 +214,25 @@ private fun LyricRow(
         },
         animationSpec = if (style.reduceMotion) snap() else tween(durationMillis = 500, easing = AppleFocusEasing),
     )
-    val secondarySize = (style.fontSize.value * (22f / 34f)).coerceAtLeast(14f).sp
-    val baseSize = if (backing) secondarySize else style.fontSize
+    // Player lyrics: Title0Emphasized, Title2ShortEmphasized, Title3Emphasized and SubheadBoldShort.
+    val scaleSize = style.fontSize.value / 34f
+    val static = line.startMs == null
+    val baseSize = when {
+        static -> (17f * scaleSize).sp
+        backing -> (22f * scaleSize).sp
+        else -> style.fontSize
+    }
+    val annotationSize = ((if (backing) 14f else 20f) * scaleSize).sp
+    val weight = if (static) FontWeight.Normal else FontWeight.Bold
+    val main = style.typeset(line.text, line.language, baseSize, weight)
     val mainStyle = TextStyle(
         color = style.color,
         fontSize = baseSize,
-        fontFamily = style.fontFamily ?: FontFamily.SansSerif,
-        localeList = remember(line) { line.language?.let(::LocaleList) },
+        fontFamily = main.family ?: FontFamily.SansSerif,
+        localeList = main.locales,
         lineHeight = 1.18.em,
         letterSpacing = (-0.015).em,
-        fontWeight = FontWeight.Bold,
+        fontWeight = weight,
         textAlign = if (right) TextAlign.Right else TextAlign.Left,
         textDirection = TextDirection.Content,
     )
@@ -256,35 +264,35 @@ private fun LyricRow(
                 },
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            SingingText(line, time, active, mainStyle, style)
+            SingingText(line, time, active, mainStyle, style, text = main.text)
             if (style.showRomanization && line.romanization != null) {
-                BasicText(
-                    line.romanization,
-                    Modifier.fillMaxWidth(),
-                    style = mainStyle.copy(
-                        fontSize = secondarySize,
-                        localeList = remember(line) { line.romanizationLanguage?.let(::LocaleList) },
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.em,
-                        color = style.color.copy(alpha = style.color.alpha * if (style.highContrast) 1f else 0.72f),
-                    ),
-                )
+                AnnotationText(line.romanization, line.romanizationLanguage, annotationSize, mainStyle, style, 0.72f)
             }
             if (style.showTranslation && line.translation != null) {
-                BasicText(
-                    line.translation,
-                    Modifier.fillMaxWidth(),
-                    style = mainStyle.copy(
-                        fontSize = secondarySize,
-                        localeList = remember(line) { line.translationLanguage?.let(::LocaleList) },
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.01).em,
-                        color = style.color.copy(alpha = style.color.alpha * if (style.highContrast) 1f else 0.80f),
-                    ),
-                )
+                AnnotationText(line.translation, line.translationLanguage, annotationSize, mainStyle, style, 0.80f)
             }
         }
     }
+}
+
+@Composable
+private fun AnnotationText(
+    value: String, language: String?, size: androidx.compose.ui.unit.TextUnit,
+    main: TextStyle, style: LyricsStyle, alpha: Float,
+) {
+    val annotation = style.typeset(value, language, size, FontWeight.Bold)
+    BasicText(
+        annotation.text,
+        Modifier.fillMaxWidth(),
+        style = main.copy(
+            fontSize = size,
+            fontFamily = annotation.family ?: FontFamily.SansSerif,
+            localeList = annotation.locales,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.em,
+            color = style.color.copy(alpha = style.color.alpha * if (style.highContrast) 1f else alpha),
+        ),
+    )
 }
 
 @Composable
