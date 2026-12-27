@@ -2,7 +2,10 @@ package dev.mochiplay.provider
 
 import dev.mochiplay.i18n.*
 
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.serialization.Serializable
 
 data class TermsBundle(val version: String, val operator: String, val summary: String,
     val text: String, val effective: String, val original: String? = null, val privacy: String? = null)
@@ -47,14 +50,24 @@ data class Capabilities(val actions: Set<Action>, val selection: Selection = Sel
     }
 }
 
+@Serializable
+data class AlbumMeta(val description: String = "", val bgColor: String = "")
+@Serializable
 data class Collection(val ref: MediaRef, val title: String, val tracks: List<String>,
-    val subtitle: String = "", val cover: String? = null, val description: String = "")
+    val subtitle: String = "", val cover: String? = null, val description: String = "",
+    val bgColor: String = "")
+@Serializable
 data class Concert(val id: String, val artist: String, val city: String, val venue: String,
     val date: String, val tracks: List<String>, val cover: String? = null)
+@Serializable
 data class Catalog(val tracks: List<Track> = emptyList(), val collections: List<Collection> = emptyList(),
     val events: List<Concert> = emptyList(), val banners: List<String> = emptyList(),
     val artists: Map<String,String> = emptyMap())
+@Serializable
+data class BrowseSnapshot(val catalog: Catalog, val library: Library, val partial: Boolean = false)
+@Serializable
 data class Page<T>(val items: List<T>, val next: String? = null)
+@Serializable
 data class LyricsData(val text: String, val translation: String? = null, val romanization: String? = null)
 
 data class SourceState(val capabilities: Capabilities, val account: String = "", val region: String = "CN",
@@ -76,11 +89,16 @@ interface MusicProvider {
     val library: LibraryService? get() = null
     val account: AccountService? get() = null
     fun availability(action: Action, context: Context): Availability = state.value.capabilities.status(action, context)
+    /** A consistent view of tracks and membership. A source may emit a saved view before refreshing. */
+    fun browseSnapshots(language: String, refresh: Boolean, offline: Boolean): Flow<BrowseSnapshot> = flow {
+        emit(BrowseSnapshot(catalog?.load() ?: Catalog(), library?.read() ?: Library()))
+    }
     suspend fun disconnect() {}
 }
 interface CatalogService {
     suspend fun load(): Catalog
     suspend fun search(query: String, cursor: String? = null): Page<Track>
+    suspend fun albumMeta(title: String, artist: String, trackIds: List<String>): AlbumMeta? = null
 }
 interface PlaybackService {
     val session: PlaybackSession? get() = null

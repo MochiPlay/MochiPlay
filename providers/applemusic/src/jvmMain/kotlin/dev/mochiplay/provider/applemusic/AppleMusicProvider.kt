@@ -83,6 +83,7 @@ import dev.mochiplay.provider.AudioFormat
 import dev.mochiplay.provider.AudioVariant
 import dev.mochiplay.provider.Availability
 import dev.mochiplay.provider.Capabilities
+import dev.mochiplay.provider.BrowseSnapshot
 import dev.mochiplay.provider.Catalog
 import dev.mochiplay.provider.CatalogService
 import dev.mochiplay.provider.Collection
@@ -90,6 +91,7 @@ import dev.mochiplay.provider.Context
 import dev.mochiplay.provider.Kind
 import dev.mochiplay.provider.Library
 import dev.mochiplay.provider.LibraryService
+import dev.mochiplay.provider.AlbumMeta
 import dev.mochiplay.provider.LyricsData
 import dev.mochiplay.provider.LyricsService
 import dev.mochiplay.provider.MediaRef
@@ -119,6 +121,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -128,8 +133,6 @@ import java.io.File
 import java.io.FilterInputStream
 import java.net.HttpURLConnection
 import java.net.URI
-import java.time.Instant
-import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.serialization.json.contentOrNull
@@ -174,7 +177,10 @@ class AppleMusicProvider(
     private val liveAccounts = ConcurrentHashMap<String, LiveAccount>()
     internal var loginKit: AppleLoginKit = AppleLoginKit()
     private val previewCache = ConcurrentHashMap<String, String>()
-    private val localTracks = ConcurrentHashMap<String, Track>()
+    private val browseCache = BrowseCache(File(filesDir, "applemusic/browse-v1"))
+    private val browseLock = Mutex()
+    private val libraryLock = Mutex()
+    private var libraryRevision = 0L
     private val accountSnapshot = ConcurrentHashMap<String, String>()
     @Volatile private var cachedLibrary: Library = Library()
     @Volatile private var lastLibraryAccountId: String = ""
@@ -617,289 +623,344 @@ class AppleMusicProvider(
         return current.capabilities.status(action, context)
     }
 
+    override fun browseSnapshots(language: String, refresh: Boolean, offline: Boolean) = flow {
+        ensureAccountsLoaded()
+        val client = manager.activeClient()
+        if (client == null) {
+            emit(BrowseSnapshot(Catalog(), Library()))
+            return@flow
+        }
+        // Preview URLs are deliberately not persisted. Preview-only sessions need a live fetch.
+        val key = BrowseCache.Key(client.accountId, client.storefront, language, version)
+        val cacheable = client.fairPlay.isReady && client.amp.mediaUserToken.isNotBlank()
+        browseLock.withLock {
+            val cached = if (cacheable && (!refresh || offline)) libraryLock.withLock {
+                if (manager.activeClient() !== client) return@flow
+                browseCache.read(key)?.also { rememberLibrary(client, it.snapshot.library, it.fetchedAt) }
+            } else null
+            if (cached != null) emit(cached.snapshot)
+            if (offline) {
+                if (cached == null) emit(BrowseSnapshot(Catalog(), Library()))
+                return@flow
+            }
+            val result = fetchBrowse(client, if (cacheable) key else null) { partial ->
+                if (!refresh && cached == null && manager.activeClient() === client) emit(partial)
+            }
+            if (manager.activeClient() === client) emit(result)
+        }
+    }
+
+    private fun rememberLibrary(client: AmCoreClient, value: Library, time: Long) {
+        cachedLibrary = value
+        lastLibraryAccountId = client.accountId
+        lastLibraryLoadedAtMs = time
+        libraryRevision++
+    }
+
+    private suspend fun fetchBrowse(
+        client: AmCoreClient,
+        cacheKey: BrowseCache.Key? = null,
+        onPreview: suspend (BrowseSnapshot) -> Unit = {},
+    ): BrowseSnapshot = coroutineScope {
+        val revision = libraryLock.withLock { libraryRevision }
+        scheduleProfileNameRefresh(client.accountId)
+        val drmReady = client.fairPlay.isReady
+        val tracks = linkedMapOf<String, Track>()
+        val collections = mutableListOf<Collection>()
+        val seenCollectionIds = mutableSetOf<String>()
+        val artists = linkedMapOf<String, String>()
+        val browse = BrowseClient(client.amp)
+        val tzOffset = run {
+            val offsetMs = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis())
+            val sign = if (offsetMs >= 0) "+" else "-"
+            val totalMinutes = kotlin.math.abs(offsetMs) / 60_000
+            "%s%02d:%02d".format(sign, totalMinutes / 60, totalMinutes % 60)
+        }
+
+        suspend fun recordTrack(track: Track, previewUrl: String = "", traits: List<String> = emptyList()) {
+            val existing = tracks[track.id]
+            val shouldReplace = existing == null ||
+                (existing.cover.isNullOrBlank() && !track.cover.isNullOrBlank()) ||
+                (existing.variants.size < track.variants.size) ||
+                (existing.hasLyrics == null && track.hasLyrics != null)
+            if (shouldReplace) {
+                tracks[track.id] = track
+            }
+            if (previewUrl.isNotBlank()) previewCache[track.id] = previewUrl
+            if (traits.isNotEmpty()) {
+                client.hints.record(client.storefront, track.id, audioHintsFromTraits(traits))
+            }
+        }
+
+        fun addCollection(collection: Collection) {
+            if (collection.ref.id.isBlank() || collection.tracks.isEmpty()) return
+            if (!seenCollectionIds.add("${collection.ref.kind}:${collection.ref.id}")) return
+            collections.add(collection)
+        }
+
+        val (listenNowPage, chartsPage, libraryJob) = run {
+            val recDeferred = async {
+                if (client.amp.mediaUserToken.isBlank()) null
+                else runCatching {
+                    browse.listenNow(ListenNowOptions(timezone = tzOffset, language = client.amp.language))
+                }.getOrNull()
+            }
+            val chartsDeferred = async {
+                runCatching {
+                    browse.charts(ChartsOptions(limit = 25, language = client.amp.language), client.storefront)
+                }.getOrNull()
+            }
+            val libDeferred = async {
+                if (client.amp.mediaUserToken.isBlank()) null
+                else runCatching { fetchLibrarySnapshot(client, drmReady) }
+                    .onFailure { e ->
+                        if (e is CancellationException) throw e
+                        System.err.println("fetchLibrarySnapshot failed: ${e::class.simpleName}: ${e.message}")
+                    }
+                    .getOrNull()
+            }
+            Triple(recDeferred.await(), chartsDeferred.await(), libDeferred)
+        }
+
+        val featuredPlaylistCandidates = mutableListOf<BrowseItem>()
+        val featuredAlbumCandidates = mutableListOf<BrowseItem>()
+        val chartTracks = mutableListOf<Track>()
+
+        val pages = listOfNotNull(
+            chartsPage?.let { it to true },
+            listenNowPage?.let { it to false },
+        )
+        for ((page, isChartPage) in pages) {
+            for (section in page.sections) {
+                val sectionSongIds = mutableListOf<String>()
+                val sectionVideoIds = mutableListOf<String>()
+                for (item in section.items) {
+                    when (item.kind) {
+                        ItemKind.SONG, ItemKind.VIDEO -> {
+                            val track = item.toTrack(client.accountId, client.storefront, drmReady)
+                            recordTrack(track, item.resource?.previewUrl.orEmpty(), item.audioTraits)
+                            if (item.kind == ItemKind.VIDEO) {
+                                sectionVideoIds.add(track.id)
+                            } else {
+                                sectionSongIds.add(track.id)
+                                if (isChartPage) chartTracks.add(track)
+                            }
+                        }
+                        ItemKind.STATION -> {
+                            val stationTrack = item.toTrack(client.accountId, client.storefront, drmReady)
+                            recordTrack(stationTrack)
+                        }
+                        ItemKind.ARTIST -> {
+                            if (item.title.isNotBlank() && item.imageUrl.isNotBlank()) {
+                                artists[item.title] = coverPolicy.resolveUrl(item.imageUrl)
+                            }
+                        }
+                        ItemKind.PLAYLIST -> {
+                            val plId = item.catalogId.ifBlank { item.id }
+                            if (plId.isNotBlank() && featuredPlaylistCandidates.none { (it.catalogId.ifBlank { it.id }) == plId }) {
+                                featuredPlaylistCandidates.add(item)
+                            }
+                        }
+                        ItemKind.ALBUM -> {
+                            val albId = item.catalogId.ifBlank { item.id }
+                            if (albId.isNotBlank() && featuredAlbumCandidates.none { (it.catalogId.ifBlank { it.id }) == albId }) {
+                                featuredAlbumCandidates.add(item)
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+                if (sectionSongIds.isNotEmpty()) {
+                    val ns = if (isChartPage) "chart" else ""
+                    val colId = section.id.ifBlank { section.title }
+                    addCollection(
+                        Collection(
+                            ref = MediaRef(
+                                provider = this@AppleMusicProvider.id,
+                                id = colId,
+                                kind = Kind.PLAYLIST,
+                                account = client.accountId,
+                                region = client.storefront.uppercase(),
+                                namespace = ns,
+                            ),
+                            title = section.title,
+                            tracks = sectionSongIds,
+                            subtitle = section.subtitle.ifBlank { section.kicker },
+                            cover = sectionSongIds.firstNotNullOfOrNull { tracks[it]?.cover },
+                        ),
+                    )
+                } else if (sectionVideoIds.isNotEmpty() && !isChartPage) {
+                    val colId = section.id.ifBlank { section.title }
+                    addCollection(
+                        Collection(
+                            ref = MediaRef(
+                                provider = this@AppleMusicProvider.id,
+                                id = colId,
+                                kind = Kind.PLAYLIST,
+                                account = client.accountId,
+                                region = client.storefront.uppercase(),
+                            ),
+                            title = section.title,
+                            tracks = sectionVideoIds,
+                            subtitle = section.subtitle.ifBlank { section.kicker },
+                            cover = sectionVideoIds.firstNotNullOfOrNull { tracks[it]?.cover },
+                        ),
+                    )
+                }
+            }
+        }
+
+        if (tracks.isNotEmpty()) {
+            // Let a cold start render charts before playlist expansion and library pagination finish.
+            onPreview(BrowseSnapshot(Catalog(tracks.values.toList(), collections.toList(), artists = artists), Library(), partial = true))
+        }
+        // Resolve tracks for a bounded set of featured playlists and albums so Home
+        // ("Top Picks" / "New Releases") and Discover ("Editors' Picks") render real cards.
+        coroutineScope {
+            val plJobs = featuredPlaylistCandidates.take(6).map { item ->
+                async {
+                    val plId = item.catalogId.ifBlank { item.id }
+                    runCatching {
+                        browse.richPlaylist(plId, DetailOptions(language = client.amp.language), client.storefront)
+                    }.getOrNull()?.let { item to it }
+                }
+            }
+            val albumJobs = featuredAlbumCandidates.take(6).map { item ->
+                async {
+                    val albId = item.catalogId.ifBlank { item.id }
+                    runCatching {
+                        browse.richAlbum(albId, DetailOptions(language = client.amp.language), client.storefront)
+                    }.getOrNull()?.let { item to it }
+                }
+            }
+            plJobs.awaitAll().filterNotNull().forEach { (item, detail) ->
+                val memberIds = mutableListOf<String>()
+                for (songItem in detail.tracks) {
+                    val tr = songItem.toTrack(client.accountId, client.storefront, drmReady)
+                    recordTrack(tr, songItem.resource?.previewUrl.orEmpty(), songItem.audioTraits)
+                    memberIds.add(tr.id)
+                }
+                if (memberIds.isNotEmpty()) {
+                    val cover = coverPolicy.resolveUrl(item.imageUrl.ifBlank { detail.playlist.imageUrl }).ifBlank {
+                        memberIds.firstNotNullOfOrNull { tracks[it]?.cover }
+                    }
+                    addCollection(
+                        Collection(
+                            ref = MediaRef(
+                                provider = this@AppleMusicProvider.id,
+                                id = item.catalogId.ifBlank { item.id },
+                                kind = Kind.PLAYLIST,
+                                account = client.accountId,
+                                region = client.storefront.uppercase(),
+                            ),
+                            title = item.title.ifBlank { detail.playlist.title },
+                            tracks = memberIds,
+                            subtitle = item.subtitle.ifBlank { detail.curatorName },
+                            cover = cover,
+                            description = item.note.ifBlank { detail.description },
+                        ),
+                    )
+                }
+            }
+            albumJobs.awaitAll().filterNotNull().forEach { (item, detail) ->
+                val memberIds = mutableListOf<String>()
+                for (songItem in detail.tracks) {
+                    val tr = songItem.toTrack(client.accountId, client.storefront, drmReady)
+                    recordTrack(tr, songItem.resource?.previewUrl.orEmpty(), songItem.audioTraits)
+                    memberIds.add(tr.id)
+                }
+                if (memberIds.isNotEmpty()) {
+                    val cover = coverPolicy.resolveUrl(item.imageUrl.ifBlank { detail.album.imageUrl }).ifBlank {
+                        memberIds.firstNotNullOfOrNull { tracks[it]?.cover }
+                    }
+                    addCollection(
+                        Collection(
+                            ref = MediaRef(
+                                provider = this@AppleMusicProvider.id,
+                                id = item.catalogId.ifBlank { item.id },
+                                kind = Kind.ALBUM,
+                                account = client.accountId,
+                                region = client.storefront.uppercase(),
+                            ),
+                            title = item.title.ifBlank { detail.album.title },
+                            tracks = memberIds,
+                            subtitle = item.subtitle.ifBlank { detail.album.subtitle },
+                            cover = cover,
+                            description = item.note.ifBlank { detail.notes },
+                            bgColor = detail.album.colors?.bgColor.orEmpty(),
+                        ),
+                    )
+                }
+            }
+        }
+
+        // Merge library songs/recent/favorites into catalog.tracks so AppStore resolves
+        // "My Music" (Songs / Artists / Albums / Favorites / Recently Played) consistently.
+        val libResult = libraryJob.await()
+        val enrichedIds = mutableSetOf<String>()
+        if (libResult != null) {
+            for (tr in libResult.tracks) {
+                recordTrack(tr)
+                enrichedIds.add(tr.id)
+            }
+        }
+        val missingCatalogIds = tracks.filterKeys { it !in enrichedIds }.toMutableMap()
+        if (missingCatalogIds.isNotEmpty()) {
+            enrichTracksFromCatalog(client, missingCatalogIds, drmReady)
+            for ((id, tr) in missingCatalogIds) {
+                tracks[id] = tr
+            }
+        }
+
+        // CatalogIndex zips catalog.banners[i] directly with catalog.tracks[i], so build
+        // both from the exact same tracks and place them first to prevent cover/title drift.
+        val bannerTracks = mutableListOf<Track>()
+        val bannerCovers = mutableListOf<String>()
+        val seenBannerIds = mutableSetOf<String>()
+        val bannerCandidates = buildList {
+            addAll(chartTracks)
+            addAll(tracks.values.filter { it.ref.kind == Kind.SONG })
+        }
+        for (tr in bannerCandidates) {
+            if (bannerTracks.size >= 6) break
+            val cover = tr.cover?.takeIf { it.isNotBlank() } ?: continue
+            if (!seenBannerIds.add(tr.id)) continue
+            bannerTracks.add(tr)
+            bannerCovers.add(cover)
+        }
+        val orderedTracks = linkedMapOf<String, Track>()
+        for (tr in bannerTracks) orderedTracks[tr.id] = tr
+        for ((k, v) in tracks) orderedTracks.putIfAbsent(k, v)
+
+        currentCoroutineContext().ensureActive()
+        if (chartsPage == null && listenNowPage == null && libResult == null) throw java.io.IOException()
+        val catalog = Catalog(
+            tracks = orderedTracks.values.toList(),
+            collections = collections,
+            banners = bannerCovers,
+            artists = artists,
+        )
+        libraryLock.withLock {
+            if (manager.activeClient() !== client) throw CancellationException("Account changed")
+            val previous = cachedLibrary.takeIf { lastLibraryAccountId == client.accountId }
+            if (cacheKey != null && previous != null && (libResult == null || catalog.tracks.isEmpty() || chartsPage == null && listenNowPage == null)) {
+                throw java.io.IOException()
+            }
+            val personal = if (libraryRevision != revision && previous != null) previous else libResult?.library ?: Library()
+            val result = BrowseSnapshot(catalog, personal)
+            if (libResult != null) rememberLibrary(client, personal, System.currentTimeMillis())
+            if (cacheKey != null && libResult != null && catalog.tracks.isNotEmpty() && (chartsPage != null || listenNowPage != null)) {
+                browseCache.save(cacheKey, result)
+            }
+            result
+        }
+    }
+
     override val catalog: CatalogService = object : CatalogService {
         override suspend fun load(): Catalog {
             ensureAccountsLoaded()
-            val client = manager.activeClient() ?: return Catalog(tracks = localTracks.values.toList())
-            scheduleProfileNameRefresh(client.accountId)
-            val drmReady = client.fairPlay.isReady
-            val tracks = linkedMapOf<String, Track>()
-            val collections = mutableListOf<Collection>()
-            val seenCollectionIds = mutableSetOf<String>()
-            val artists = linkedMapOf<String, String>()
-            val browse = BrowseClient(client.amp)
-            val tzOffset = runCatching {
-                ZoneId.systemDefault().rules.getOffset(Instant.now()).id.let { if (it == "Z") "+00:00" else it }
-            }.getOrDefault("+00:00")
-
-            suspend fun recordTrack(track: Track, previewUrl: String = "", traits: List<String> = emptyList()) {
-                val existing = tracks[track.id]
-                val shouldReplace = existing == null ||
-                    (existing.cover.isNullOrBlank() && !track.cover.isNullOrBlank()) ||
-                    (existing.variants.size < track.variants.size) ||
-                    (existing.hasLyrics == null && track.hasLyrics != null)
-                if (shouldReplace) {
-                    tracks[track.id] = track
-                }
-                localTracks[track.id] = tracks[track.id] ?: track
-                if (previewUrl.isNotBlank()) previewCache[track.id] = previewUrl
-                if (traits.isNotEmpty()) {
-                    client.hints.record(client.storefront, track.id, audioHintsFromTraits(traits))
-                }
-            }
-
-            fun addCollection(collection: Collection) {
-                if (collection.ref.id.isBlank() || collection.tracks.isEmpty()) return
-                if (!seenCollectionIds.add("${collection.ref.kind}:${collection.ref.id}")) return
-                collections.add(collection)
-            }
-
-            val (listenNowPage, chartsPage, libResult) = coroutineScope {
-                val recDeferred = async {
-                    if (client.amp.mediaUserToken.isBlank()) null
-                    else runCatching {
-                        browse.listenNow(ListenNowOptions(timezone = tzOffset, language = client.amp.language))
-                    }.getOrNull()
-                }
-                val chartsDeferred = async {
-                    runCatching {
-                        browse.charts(ChartsOptions(limit = 25, language = client.amp.language), client.storefront)
-                    }.getOrNull()
-                }
-                val libDeferred = async {
-                    if (client.amp.mediaUserToken.isBlank()) null
-                    else runCatching { fetchLibrarySnapshot(client, drmReady) }
-                        .onFailure { e ->
-                            if (e is CancellationException) throw e
-                            System.err.println("fetchLibrarySnapshot failed: ${e::class.simpleName}: ${e.message}")
-                        }
-                        .getOrNull()
-                }
-                Triple(recDeferred.await(), chartsDeferred.await(), libDeferred.await())
-            }
-
-            val featuredPlaylistCandidates = mutableListOf<BrowseItem>()
-            val featuredAlbumCandidates = mutableListOf<BrowseItem>()
-            val chartTracks = mutableListOf<Track>()
-
-            val pages = listOfNotNull(
-                chartsPage?.let { it to true },
-                listenNowPage?.let { it to false },
-            )
-            for ((page, isChartPage) in pages) {
-                for (section in page.sections) {
-                    val sectionSongIds = mutableListOf<String>()
-                    val sectionVideoIds = mutableListOf<String>()
-                    for (item in section.items) {
-                        when (item.kind) {
-                            ItemKind.SONG, ItemKind.VIDEO -> {
-                                val track = item.toTrack(client.accountId, client.storefront, drmReady)
-                                recordTrack(track, item.resource?.previewUrl.orEmpty(), item.audioTraits)
-                                if (item.kind == ItemKind.VIDEO) {
-                                    sectionVideoIds.add(track.id)
-                                } else {
-                                    sectionSongIds.add(track.id)
-                                    if (isChartPage) chartTracks.add(track)
-                                }
-                            }
-                            ItemKind.STATION -> {
-                                val stationTrack = item.toTrack(client.accountId, client.storefront, drmReady)
-                                recordTrack(stationTrack)
-                            }
-                            ItemKind.ARTIST -> {
-                                if (item.title.isNotBlank() && item.imageUrl.isNotBlank()) {
-                                    artists[item.title] = coverPolicy.resolveUrl(item.imageUrl)
-                                }
-                            }
-                            ItemKind.PLAYLIST -> {
-                                val plId = item.catalogId.ifBlank { item.id }
-                                if (plId.isNotBlank() && featuredPlaylistCandidates.none { (it.catalogId.ifBlank { it.id }) == plId }) {
-                                    featuredPlaylistCandidates.add(item)
-                                }
-                            }
-                            ItemKind.ALBUM -> {
-                                val albId = item.catalogId.ifBlank { item.id }
-                                if (albId.isNotBlank() && featuredAlbumCandidates.none { (it.catalogId.ifBlank { it.id }) == albId }) {
-                                    featuredAlbumCandidates.add(item)
-                                }
-                            }
-                            else -> Unit
-                        }
-                    }
-                    if (sectionSongIds.isNotEmpty()) {
-                        val ns = if (isChartPage) "chart" else ""
-                        val colId = section.id.ifBlank { section.title }
-                        addCollection(
-                            Collection(
-                                ref = MediaRef(
-                                    provider = this@AppleMusicProvider.id,
-                                    id = colId,
-                                    kind = Kind.PLAYLIST,
-                                    account = client.accountId,
-                                    region = client.storefront.uppercase(),
-                                    namespace = ns,
-                                ),
-                                title = section.title,
-                                tracks = sectionSongIds,
-                                subtitle = section.subtitle.ifBlank { section.kicker },
-                                cover = sectionSongIds.firstNotNullOfOrNull { tracks[it]?.cover },
-                            ),
-                        )
-                    } else if (sectionVideoIds.isNotEmpty() && !isChartPage) {
-                        val colId = section.id.ifBlank { section.title }
-                        addCollection(
-                            Collection(
-                                ref = MediaRef(
-                                    provider = this@AppleMusicProvider.id,
-                                    id = colId,
-                                    kind = Kind.PLAYLIST,
-                                    account = client.accountId,
-                                    region = client.storefront.uppercase(),
-                                ),
-                                title = section.title,
-                                tracks = sectionVideoIds,
-                                subtitle = section.subtitle.ifBlank { section.kicker },
-                                cover = sectionVideoIds.firstNotNullOfOrNull { tracks[it]?.cover },
-                            ),
-                        )
-                    }
-                }
-            }
-
-            // Resolve tracks for a bounded set of featured playlists and albums so Home
-            // ("Top Picks" / "New Releases") and Discover ("Editors' Picks") render real cards.
-            coroutineScope {
-                val plJobs = featuredPlaylistCandidates.take(6).map { item ->
-                    async {
-                        val plId = item.catalogId.ifBlank { item.id }
-                        runCatching {
-                            browse.richPlaylist(plId, DetailOptions(language = client.amp.language), client.storefront)
-                        }.getOrNull()?.let { item to it }
-                    }
-                }
-                val albumJobs = featuredAlbumCandidates.take(6).map { item ->
-                    async {
-                        val albId = item.catalogId.ifBlank { item.id }
-                        runCatching {
-                            browse.richAlbum(albId, DetailOptions(language = client.amp.language), client.storefront)
-                        }.getOrNull()?.let { item to it }
-                    }
-                }
-                plJobs.awaitAll().filterNotNull().forEach { (item, detail) ->
-                    val memberIds = mutableListOf<String>()
-                    for (songItem in detail.tracks) {
-                        val tr = songItem.toTrack(client.accountId, client.storefront, drmReady)
-                        recordTrack(tr, songItem.resource?.previewUrl.orEmpty(), songItem.audioTraits)
-                        memberIds.add(tr.id)
-                    }
-                    if (memberIds.isNotEmpty()) {
-                        val cover = coverPolicy.resolveUrl(item.imageUrl.ifBlank { detail.playlist.imageUrl }).ifBlank {
-                            memberIds.firstNotNullOfOrNull { tracks[it]?.cover }
-                        }
-                        addCollection(
-                            Collection(
-                                ref = MediaRef(
-                                    provider = this@AppleMusicProvider.id,
-                                    id = item.catalogId.ifBlank { item.id },
-                                    kind = Kind.PLAYLIST,
-                                    account = client.accountId,
-                                    region = client.storefront.uppercase(),
-                                ),
-                                title = item.title.ifBlank { detail.playlist.title },
-                                tracks = memberIds,
-                                subtitle = item.subtitle.ifBlank { detail.curatorName },
-                                cover = cover,
-                                description = item.note.ifBlank { detail.description },
-                            ),
-                        )
-                    }
-                }
-                albumJobs.awaitAll().filterNotNull().forEach { (item, detail) ->
-                    val memberIds = mutableListOf<String>()
-                    for (songItem in detail.tracks) {
-                        val tr = songItem.toTrack(client.accountId, client.storefront, drmReady)
-                        recordTrack(tr, songItem.resource?.previewUrl.orEmpty(), songItem.audioTraits)
-                        memberIds.add(tr.id)
-                    }
-                    if (memberIds.isNotEmpty()) {
-                        val cover = coverPolicy.resolveUrl(item.imageUrl.ifBlank { detail.album.imageUrl }).ifBlank {
-                            memberIds.firstNotNullOfOrNull { tracks[it]?.cover }
-                        }
-                        addCollection(
-                            Collection(
-                                ref = MediaRef(
-                                    provider = this@AppleMusicProvider.id,
-                                    id = item.catalogId.ifBlank { item.id },
-                                    kind = Kind.ALBUM,
-                                    account = client.accountId,
-                                    region = client.storefront.uppercase(),
-                                ),
-                                title = item.title.ifBlank { detail.album.title },
-                                tracks = memberIds,
-                                subtitle = item.subtitle.ifBlank { detail.album.subtitle },
-                                cover = cover,
-                                description = item.note.ifBlank { detail.notes },
-                            ),
-                        )
-                    }
-                }
-            }
-
-            // Merge library songs/recent/favorites into catalog.tracks so AppStore resolves
-            // "My Music" (Songs / Artists / Albums / Favorites / Recently Played) consistently.
-            val enrichedIds = mutableSetOf<String>()
-            if (libResult != null) {
-                for (tr in libResult.tracks) {
-                    recordTrack(tr)
-                    enrichedIds.add(tr.id)
-                }
-                cachedLibrary = libResult.library
-                lastLibraryAccountId = client.accountId
-                lastLibraryLoadedAtMs = System.currentTimeMillis()
-            }
-            val missingCatalogIds = tracks.filterKeys { it !in enrichedIds }.toMutableMap()
-            if (missingCatalogIds.isNotEmpty()) {
-                enrichTracksFromCatalog(client, missingCatalogIds, drmReady)
-                for ((id, tr) in missingCatalogIds) {
-                    tracks[id] = tr
-                    localTracks[id] = tr
-                }
-            }
-
-            // CatalogIndex zips catalog.banners[i] directly with catalog.tracks[i], so build
-            // both from the exact same tracks and place them first to prevent cover/title drift.
-            val bannerTracks = mutableListOf<Track>()
-            val bannerCovers = mutableListOf<String>()
-            val seenBannerIds = mutableSetOf<String>()
-            val bannerCandidates = buildList {
-                addAll(chartTracks)
-                addAll(tracks.values.filter { it.ref.kind == Kind.SONG })
-            }
-            for (tr in bannerCandidates) {
-                if (bannerTracks.size >= 6) break
-                val cover = tr.cover?.takeIf { it.isNotBlank() } ?: continue
-                if (!seenBannerIds.add(tr.id)) continue
-                bannerTracks.add(tr)
-                bannerCovers.add(cover)
-            }
-            val orderedTracks = linkedMapOf<String, Track>()
-            for (tr in bannerTracks) orderedTracks[tr.id] = tr
-            for ((k, v) in tracks) orderedTracks.putIfAbsent(k, v)
-
-            if (orderedTracks.isEmpty()) {
-                return Catalog(
-                    tracks = localTracks.values.toList(),
-                    collections = collections,
-                    banners = emptyList(),
-                    artists = artists,
-                )
-            }
-            return Catalog(
-                tracks = orderedTracks.values.toList(),
-                collections = collections,
-                banners = bannerCovers,
-                artists = artists,
-            )
+            val client = manager.activeClient() ?: return Catalog()
+            return browseLock.withLock { fetchBrowse(client).catalog }
         }
 
         override suspend fun search(query: String, cursor: String?): Page<Track> {
@@ -968,7 +1029,6 @@ class AppleMusicProvider(
                     hasLyricsOverride = hasLyrics,
                 )
                 if (previewUrl.isNotBlank()) previewCache[song.catalogId] = previewUrl
-                localTracks[song.catalogId] = track
                 track
             }
             val nextCursor = result.groups["songs"]?.next?.takeIf { it.isNotBlank() }?.let { nextUrl ->
@@ -976,6 +1036,36 @@ class AppleMusicProvider(
                     ?: (offset + tracks.size).toString()
             }
             return Page(items = tracks, next = nextCursor)
+        }
+
+        override suspend fun albumMeta(title: String, artist: String, trackIds: List<String>): AlbumMeta? {
+            ensureAccountsLoaded()
+            val client = manager.activeClient() ?: return null
+            val browse = BrowseClient(client.amp)
+            val cleanTitle = title.trim()
+            val cleanArtist = artist.trim()
+            if (cleanTitle.isBlank()) return null
+            val term = listOf(cleanTitle, cleanArtist).filter { it.isNotBlank() }.joinToString(" ")
+            val albumId = runCatching {
+                val res = client.amp.search(
+                    term = term,
+                    options = SearchOptions(types = listOf("albums"), limit = 5, language = client.amp.language),
+                    storefront = client.storefront,
+                )
+                val candidates = res["albums"]
+                val exact = candidates.firstOrNull {
+                    it.name.equals(cleanTitle, ignoreCase = true) &&
+                        (cleanArtist.isBlank() || it.artistName.equals(cleanArtist, ignoreCase = true))
+                } ?: candidates.firstOrNull { it.name.equals(cleanTitle, ignoreCase = true) }
+                    ?: candidates.firstOrNull()
+                exact?.id
+            }.getOrNull() ?: return null
+            val detail = runCatching {
+                browse.richAlbum(albumId, DetailOptions(language = client.amp.language), client.storefront)
+            }.getOrNull() ?: return null
+            val desc = detail.notes.trim().ifBlank { detail.album.note.trim() }
+            val bg = detail.album.colors?.bgColor.orEmpty().trim()
+            return AlbumMeta(description = desc, bgColor = bg)
         }
     }
 
@@ -988,9 +1078,7 @@ class AppleMusicProvider(
         maxItems: Int = 5_000,
     ): List<LibraryItem> {
         val pageSize = 100
-        val first = runCatching {
-            libClient.items(kind, baseOptions.copy(offset = 0, limit = pageSize))
-        }.getOrNull() ?: return emptyList()
+        val first = libClient.items(kind, baseOptions.copy(offset = 0, limit = pageSize))
         if (!first.hasMore || first.items.size < pageSize) return first.items
         val total = first.total.coerceAtMost(maxItems)
         if (total > pageSize) {
@@ -1000,9 +1088,7 @@ class AppleMusicProvider(
                 offsets.map { offset ->
                     async {
                         sem.withPermit {
-                            runCatching {
-                                libClient.items(kind, baseOptions.copy(offset = offset, limit = pageSize))
-                            }.getOrNull()?.items.orEmpty()
+                            libClient.items(kind, baseOptions.copy(offset = offset, limit = pageSize)).items
                         }
                     }
                 }.awaitAll()
@@ -1016,9 +1102,7 @@ class AppleMusicProvider(
             addAll(first.items)
             var offset = pageSize
             while (offset < maxItems) {
-                val page = runCatching {
-                    libClient.items(kind, baseOptions.copy(offset = offset, limit = pageSize))
-                }.getOrNull() ?: break
+                val page = libClient.items(kind, baseOptions.copy(offset = offset, limit = pageSize))
                 addAll(page.items)
                 if (!page.hasMore || page.items.size < pageSize) break
                 offset += pageSize
@@ -1033,9 +1117,7 @@ class AppleMusicProvider(
     ): List<LibraryItem> = buildList {
         var offset = 0
         while (offset < maxItems) {
-            val page = runCatching {
-                libClient.playlistTracks(playlistId, offset = offset, limit = 100)
-            }.getOrNull() ?: break
+            val page = libClient.playlistTracks(playlistId, offset = offset, limit = 100)
             addAll(page.items)
             if (!page.hasMore || page.items.size < 100) break
             offset += 100
@@ -1118,7 +1200,6 @@ class AppleMusicProvider(
             if (enriched.variants.any { it.format.quality == Quality.HI_RES }) hiResCount++
             if (enriched.variants.any { it.format.quality == Quality.LOSSLESS }) losslessCount++
             if (previewUrl.isNotBlank()) previewCache[res.id] = previewUrl
-            localTracks[res.id] = enriched
         }
         System.err.println("enrichTracksFromCatalog: requested=${ids.size} returned=${resources.size} lossless=$losslessCount hiRes=$hiResCount")
     }
@@ -1131,7 +1212,6 @@ class AppleMusicProvider(
             if (id.isBlank()) return null
             val track = item.toTrack(client.accountId, client.storefront, drmReady)
             collectedTracks.putIfAbsent(track.id, track)
-            localTracks[track.id] = collectedTracks[track.id] ?: track
             return track.id
         }
 
@@ -1183,16 +1263,17 @@ class AppleMusicProvider(
 
         enrichTracksFromCatalog(client, collectedTracks, drmReady)
 
+        val previous = cachedLibrary.takeIf { lastLibraryAccountId == client.accountId } ?: Library()
         val merged = Library(
             saved = savedIds,
             favorites = favoriteIds,
             lists = playlists,
-            history = historyIds.ifEmpty { cachedLibrary.history },
-            pins = cachedLibrary.pins,
-            pinModes = cachedLibrary.pinModes,
-            disliked = cachedLibrary.disliked,
-            ratings = cachedLibrary.ratings,
-            folders = cachedLibrary.folders,
+            history = historyIds.ifEmpty { previous.history },
+            pins = previous.pins,
+            pinModes = previous.pinModes,
+            disliked = previous.disliked,
+            ratings = previous.ratings,
+            folders = previous.folders,
         )
         return LibrarySnapshot(merged, collectedTracks.values.toList())
     }
@@ -1202,26 +1283,24 @@ class AppleMusicProvider(
     override val library: LibraryService = object : LibraryService {
         override suspend fun read(): Library {
             ensureAccountsLoaded()
-            val client = manager.activeClient() ?: return cachedLibrary
+            val client = manager.activeClient() ?: return Library()
             scheduleProfileNameRefresh(client.accountId)
-            if (client.amp.mediaUserToken.isBlank()) return cachedLibrary
+            if (client.amp.mediaUserToken.isBlank()) return Library()
             val now = System.currentTimeMillis()
             if (lastLibraryAccountId == client.accountId && now - lastLibraryLoadedAtMs in 0..5_000L) {
                 return cachedLibrary
             }
             val snapshot = fetchLibrarySnapshot(client, drmReady = client.fairPlay.isReady)
-            cachedLibrary = snapshot.library
-            lastLibraryAccountId = client.accountId
-            lastLibraryLoadedAtMs = System.currentTimeMillis()
+            libraryLock.withLock { rememberLibrary(client, snapshot.library, System.currentTimeMillis()) }
             return snapshot.library
         }
 
-        override suspend fun update(action: Action, library: Library): Library {
+        override suspend fun update(action: Action, library: Library): Library = libraryLock.withLock {
             ensureAccountsLoaded()
             val client = manager.activeClient()
                 ?: error("Sign in to Apple Music to update library")
             if (client.amp.mediaUserToken.isBlank()) error("Apple Music media user token is required")
-            val prev = cachedLibrary
+            val prev = cachedLibrary.takeIf { lastLibraryAccountId == client.accountId } ?: Library()
             val libClient = LibraryClient(client.amp)
             when (action) {
                 Action.SAVE -> (library.saved - prev.saved).forEach { libClient.addToLibrary("songs", it) }
@@ -1262,9 +1341,9 @@ class AppleMusicProvider(
                 }
                 else -> Unit
             }
-            cachedLibrary = library
-            lastLibraryLoadedAtMs = 0L
-            return library
+            rememberLibrary(client, library, 0L)
+            browseCache.edit(client.accountId, library)
+            library
         }
     }
 
@@ -1384,6 +1463,15 @@ class AppleMusicProvider(
         } else {
             manager.removeAccount(id)
         }
+        libraryLock.withLock {
+            browseCache.clear(id)
+            if (lastLibraryAccountId == id) {
+                cachedLibrary = Library()
+                lastLibraryAccountId = ""
+                lastLibraryLoadedAtMs = 0L
+                libraryRevision++
+            }
+        }
         val next = manager.activeClient()?.accountId.orEmpty()
         if (next.isNotEmpty() && liveAccounts.containsKey(next)) {
             runCatching { vault.setActive(next) }
@@ -1489,10 +1577,13 @@ class AppleMusicProvider(
         manager.closeAll()
         accountSnapshot.clear()
         previewCache.clear()
-        localTracks.clear()
-        cachedLibrary = Library()
-        lastLibraryAccountId = ""
-        lastLibraryLoadedAtMs = 0L
+        libraryLock.withLock {
+            browseCache.clear()
+            cachedLibrary = Library()
+            lastLibraryAccountId = ""
+            lastLibraryLoadedAtMs = 0L
+            libraryRevision++
+        }
         refreshState()
     }
 
@@ -1520,6 +1611,8 @@ class AppleMusicProvider(
             Action.SHUFFLE,
             Action.LYRICS,
             Action.SYNC_LYRICS,
+            Action.TRANSLATION,
+            Action.ROMANIZATION,
             Action.RECOMMENDATIONS,
             Action.HISTORY,
             Action.SYNC,
@@ -1546,6 +1639,8 @@ class AppleMusicProvider(
         val disabled = buildMap {
             if (accountId.isEmpty() || !hasToken) {
                 put(Action.LYRICS, Availability(Reason.AUTH, "Sign in to Apple Music to load lyrics"))
+                put(Action.TRANSLATION, Availability(Reason.AUTH, "Sign in to Apple Music to load lyrics"))
+                put(Action.ROMANIZATION, Availability(Reason.AUTH, "Sign in to Apple Music to load lyrics"))
                 put(Action.SAVE, Availability(Reason.AUTH, "Sign in to Apple Music to save songs"))
                 put(Action.FAVORITE, Availability(Reason.AUTH, "Sign in to Apple Music to favorite songs"))
                 put(Action.CREATE_LIST, Availability(Reason.AUTH, "Sign in to Apple Music to edit playlists"))
@@ -1665,12 +1760,23 @@ class AppleMusicProvider(
             hints.lossless == true -> Quality.LOSSLESS
             else -> Quality.HIGH
         }
-        val spatial = when {
-            hints.dolbyAtmos == true -> Spatial.ATMOS
-            hints.dolbyAudio == true -> Spatial.DOLBY_AUDIO
-            else -> Spatial.STEREO
-        }
         val variants = buildList {
+            if (hints.dolbyAtmos == true || hints.dolbyAudio == true) {
+                val atmos = hints.dolbyAtmos == true
+                add(
+                    AudioVariant(
+                        id = if (atmos) "atmos" else "dolby",
+                        format = AudioFormat(
+                            quality = Quality.HIGH,
+                            codec = if (atmos) "E-AC-3 JOC" else "E-AC-3",
+                            spatial = if (atmos) Spatial.ATMOS else Spatial.DOLBY_AUDIO,
+                            digitalMaster = hints.digitalMaster,
+                        ),
+                        stream = true,
+                        offline = true,
+                    ),
+                )
+            }
             val defaultCodec = if (quality == Quality.HI_RES || quality == Quality.LOSSLESS) "ALAC" else "AAC"
             val defaultBitrate = if (quality == Quality.HIGH) 256_000 else null
             add(
@@ -1680,7 +1786,7 @@ class AppleMusicProvider(
                         quality = quality,
                         codec = defaultCodec,
                         bitrate = defaultBitrate,
-                        spatial = spatial,
+                        spatial = Spatial.STEREO,
                         digitalMaster = hints.digitalMaster,
                     ),
                     stream = true,
@@ -1691,7 +1797,7 @@ class AppleMusicProvider(
                 add(
                     AudioVariant(
                         id = "lossless",
-                        format = AudioFormat(quality = Quality.LOSSLESS, codec = "ALAC", spatial = spatial),
+                        format = AudioFormat(quality = Quality.LOSSLESS, codec = "ALAC", spatial = Spatial.STEREO),
                         stream = true,
                         offline = true,
                     ),
