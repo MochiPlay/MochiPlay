@@ -16,8 +16,10 @@ import dev.mochiplay.applemusic.mp4.ProgressiveMuxOptions
 import dev.mochiplay.applemusic.mp4.SampleEncryption
 import dev.mochiplay.applemusic.mp4.muxProgressive
 import dev.mochiplay.applemusic.mp4.plausibleAlac
+import dev.mochiplay.applemusic.mp4.plausibilityChecker
 import dev.mochiplay.provider.AudioVariant
 import dev.mochiplay.provider.Quality
+import dev.mochiplay.provider.Spatial
 import dev.mochiplay.provider.Track
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -45,6 +47,7 @@ import kotlinx.serialization.json.jsonPrimitive
 internal class HlsLosslessMaterializer(
     private val http: AmHttpClient,
     private val rootDir: File,
+    private val decodeAlacToWav: Boolean = !platformHasAlacDecoder(),
 ) {
     private val inflight = ConcurrentHashMap<String, CompletableDeferred<File>>()
     private val json = Json { ignoreUnknownKeys = true }
@@ -87,8 +90,10 @@ internal class HlsLosslessMaterializer(
     suspend fun materialize(client: AmCoreClient, track: Track, variant: AudioVariant?): File? {
         if (track.video || track.live) return null
         val quality = variant?.format?.quality
-        // Respect explicit low-bitrate selections; default/unspecified, lossless, and hi-res all try ALAC.
-        if (quality == Quality.EFFICIENT || quality == Quality.HIGH && variant.id != "default") {
+        val wantSpatial = variant?.format?.spatial
+        val wantDolby = wantSpatial == Spatial.ATMOS || wantSpatial == Spatial.DOLBY_AUDIO
+        // Respect explicit low-bitrate selections; Dolby spatial, default/unspecified, lossless, and hi-res all use enhanced HLS.
+        if (!wantDolby && (quality == Quality.EFFICIENT || quality == Quality.HIGH && variant.id != "default")) {
             return null
         }
         val engine = client.fairPlay.engine as? PortedFairPlayEngine ?: return null
@@ -96,12 +101,22 @@ internal class HlsLosslessMaterializer(
 
         val masterUrl = resolveEnhancedHlsUrl(client, engine, track.id) ?: return null
         val masterBody = fetchBytes(masterUrl, null).decodeToString()
-        val selected: AlacCandidate = selectAlacFromMaster(masterBody, masterUrl, quality) ?: return null
-
-        val rate = selected.sampleRate.takeIf { it > 0 } ?: 44100
-        val depth = selected.bitDepth.takeIf { it > 0 } ?: 16
+        val selectedUri: String
+        val dest: File
         val dir = File(rootDir, safeName(client.accountId.ifBlank { "account" })).apply { mkdirs() }
-        val dest = File(dir, "${safeName(track.id)}-alac-$rate-$depth.m4a")
+        if (wantDolby) {
+            val wantAtmos = wantSpatial == Spatial.ATMOS
+            val dolby = selectDolbyFromMaster(masterBody, masterUrl, wantAtmos) ?: return null
+            selectedUri = dolby.uri
+            dest = File(dir, "${safeName(track.id)}-${if (wantAtmos) "atmos" else "dolby"}-${dolby.bandwidth}.m4a")
+        } else {
+            val selected: AlacCandidate = selectAlacFromMaster(masterBody, masterUrl, quality) ?: return null
+            val rate = selected.sampleRate.takeIf { it > 0 } ?: 44100
+            val depth = selected.bitDepth.takeIf { it > 0 } ?: 16
+            val ext = if (decodeAlacToWav) "wav" else "m4a"
+            selectedUri = selected.uri
+            dest = File(dir, "${safeName(track.id)}-alac-$rate-$depth.$ext")
+        }
         if (dest.isFile && dest.length() > 0L) return dest
 
         val lockKey = dest.absolutePath
@@ -114,7 +129,7 @@ internal class HlsLosslessMaterializer(
                 continue
             }
             try {
-                buildClearAlacFile(client, engine, track, selected.uri, dest)
+                buildClearAlacFile(client, engine, track, selectedUri, dest, isDolby = wantDolby)
                 mine.complete(dest)
                 return dest
             } catch (e: CancellationException) {
@@ -126,6 +141,44 @@ internal class HlsLosslessMaterializer(
             } finally {
                 inflight.remove(lockKey, mine)
             }
+        }
+    }
+
+    internal data class DolbyCandidate(
+        val uri: String,
+        val bandwidth: Int,
+        val isAtmos: Boolean,
+    )
+
+    internal fun selectDolbyFromMaster(body: String, baseUrl: String, wantAtmos: Boolean): DolbyCandidate? {
+        val candidates = mutableListOf<DolbyCandidate>()
+        var pendingAttrs: Map<String, String>? = null
+        for (rawLine in body.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            when {
+                line.startsWith("#EXT-X-STREAM-INF:") -> {
+                    pendingAttrs = parseAttrs(line.removePrefix("#EXT-X-STREAM-INF:"))
+                }
+                !line.startsWith("#") && pendingAttrs != null -> {
+                    val attrs = pendingAttrs
+                    pendingAttrs = null
+                    val codecs = attrs["CODECS"].orEmpty().lowercase()
+                    val audioGroup = attrs["AUDIO"].orEmpty().lowercase()
+                    val isAtmos = codecs.contains("ec-3") || codecs.contains("ec+3") ||
+                        audioGroup.contains("atmos") || audioGroup.contains("ec3")
+                    val isAc3 = codecs.contains("ac-3") || audioGroup.contains("ac3")
+                    if ((wantAtmos && isAtmos) || (!wantAtmos && (isAc3 || isAtmos))) {
+                        val bw = attrs["BANDWIDTH"]?.toIntOrNull() ?: attrs["AVERAGE-BANDWIDTH"]?.toIntOrNull() ?: 0
+                        candidates.add(DolbyCandidate(resolveUrl(baseUrl, line), bw, isAtmos))
+                    }
+                }
+            }
+        }
+        return if (wantAtmos) {
+            candidates.maxByOrNull { it.bandwidth }
+        } else {
+            candidates.sortedWith(compareBy<DolbyCandidate> { it.isAtmos }.thenByDescending { it.bandwidth }).firstOrNull()
         }
     }
 
@@ -225,6 +278,7 @@ internal class HlsLosslessMaterializer(
         track: Track,
         mediaPlaylistUrl: String,
         dest: File,
+        isDolby: Boolean = false,
     ) {
         val playlistText = fetchBytes(mediaPlaylistUrl, null).decodeToString()
         val playlist = parseFpsPlaylist(playlistText, mediaPlaylistUrl)
@@ -271,22 +325,33 @@ internal class HlsLosslessMaterializer(
             clearFragments.add(decryptAndClearFragment(fragBytes, parsedInit, keyMat))
         }
 
-        val muxed = muxProgressive(
-            init = parsedInit.clearInit,
-            fragments = clearFragments,
-            opts = ProgressiveMuxOptions(verifyInline = false),
-        )
-        require(muxed.codec == "alac" && muxed.sampleCount > 0 && muxed.bytes.isNotEmpty()) {
-            "hls-alac: muxed output is invalid (codec=${muxed.codec}, samples=${muxed.sampleCount})"
-        }
-
         val parent = dest.absoluteFile.parentFile ?: error("hls-alac: invalid cache path")
         if (!parent.isDirectory && !parent.mkdirs()) error("hls-alac: cannot create cache dir")
         val temp = File(parent, ".${dest.name}.${System.nanoTime()}.part")
         try {
-            FileOutputStream(temp).use { out ->
-                out.write(muxed.bytes)
-                out.fd.sync()
+            if (!isDolby && decodeAlacToWav) {
+                val wav = writeAlacFragmentsToWavFile(parsedInit.clearInit, clearFragments, temp)
+                require(wav.sampleCount > 0L && wav.dataBytes > 0L) {
+                    "hls-alac: decoded WAV output is invalid (samples=${wav.sampleCount}, bytes=${wav.dataBytes})"
+                }
+            } else {
+                val muxed = muxProgressive(
+                    init = parsedInit.clearInit,
+                    fragments = clearFragments,
+                    opts = ProgressiveMuxOptions(verifyInline = false),
+                )
+                val codecOk = if (isDolby) {
+                    muxed.codec == "ec-3" || muxed.codec == "ac-3"
+                } else {
+                    muxed.codec == "alac"
+                }
+                require(codecOk && muxed.sampleCount > 0 && muxed.bytes.isNotEmpty()) {
+                    "hls-${if (isDolby) "dolby" else "alac"}: muxed output is invalid (codec=${muxed.codec}, samples=${muxed.sampleCount})"
+                }
+                FileOutputStream(temp).use { out ->
+                    out.write(muxed.bytes)
+                    out.fd.sync()
+                }
             }
             if (temp.length() <= 0L) error("hls-alac: output file is empty")
             if (dest.exists() && !dest.delete()) error("hls-alac: cannot replace cached ALAC file")
@@ -621,7 +686,7 @@ internal class HlsLosslessMaterializer(
 
                 if (tid == init.trackId) {
                     val entry = init.entries[descIndex] ?: init.entries.values.first()
-                    val iv = chooseIv(frag, box, base, defaultSize, entry.encryption, keyMat)
+                    val iv = chooseIv(frag, box, base, defaultSize, entry.encryption, keyMat, entry.originalCodec)
                     val decrypter = CbcsDecrypter(
                         key = keyMat.keyBytes,
                         defaultIv = iv,
@@ -691,10 +756,11 @@ internal class HlsLosslessMaterializer(
         defaultSize: Int,
         enc: InitEncryption,
         keyMat: RawKeyMaterial,
+        codec: String = "alac",
     ): ByteArray {
         val candidates = listOf(enc.defaultConstantIv, keyMat.ivBytes).filter { it.size == 8 || it.size == 16 }
         if (candidates.size <= 1) return candidates.firstOrNull() ?: keyMat.ivBytes
-        // Peek first sample to pick the IV that produces a plausible ALAC frame header.
+        // Peek first sample to pick the IV that produces a plausible frame header for this codec.
         val trun = scan(frag, traf.payloadStart, traf.end).firstOrNull { it.type == "trun" } ?: return candidates.first()
         val trunFlags = frag.i32(trun.payloadStart) and 0xFFFFFF
         var cur = trun.payloadStart + 8
@@ -709,11 +775,13 @@ internal class HlsLosslessMaterializer(
         val start = offset.toInt()
         if (sampleSize <= 0 || start < 0 || start + sampleSize > frag.size) return candidates.first()
         val sample = frag.copyOfRange(start, start + sampleSize)
+        val checker = plausibilityChecker(codec)
         for (iv in candidates) {
             val test = sample.copyOf()
             CbcsDecrypter(keyMat.keyBytes, iv, enc.defaultCryptByteBlock, enc.defaultSkipByteBlock)
                 .decryptSample(test, SampleEncryption())
-            if (plausibleAlac(test)) return iv
+            val ok = if (checker != null) checker(listOf(test)) else plausibleAlac(test)
+            if (ok) return iv
         }
         return candidates.first()
     }

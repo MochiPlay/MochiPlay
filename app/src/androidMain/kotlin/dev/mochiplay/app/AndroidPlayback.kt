@@ -154,12 +154,15 @@ internal class AndroidPlayback(private val context: Context) : PlaybackSession, 
             format = if (ready) player.audioFormat?.streamInfo(sourceFormat) ?: localFormat else null,
             output = if (ready) audioTrack?.mixerInfo() else null,
             route = if (Build.VERSION.SDK_INT >= 30) routes?.name else null,
-            error = player.playerError?.let { error -> when (error.errorCode) {
-                PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> text(Res.string.android_file_missing)
-                PlaybackException.ERROR_CODE_IO_NO_PERMISSION -> text(Res.string.android_access_expired)
-                PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> text(Res.string.android_unsupported_format)
-                else -> text(Res.string.android_playback_failed, error.errorCode.toString())
-            } }
+            error = player.playerError?.let { error ->
+                android.util.Log.w("AndroidPlayback", "Playback failed code=${error.errorCode} uri=${(item.target as? PlayTarget.File)?.uri}", error)
+                when (error.errorCode) {
+                    PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> text(Res.string.android_file_missing)
+                    PlaybackException.ERROR_CODE_IO_NO_PERMISSION -> text(Res.string.android_access_expired)
+                    PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> text(Res.string.android_unsupported_format)
+                    else -> text(Res.string.android_playback_failed, error.errorCode.toString())
+                }
+            }
         )
     }
 
