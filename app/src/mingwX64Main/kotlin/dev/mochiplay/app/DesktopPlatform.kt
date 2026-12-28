@@ -24,6 +24,8 @@ class DesktopPlatform(private val scope: CoroutineScope) : Platform {
     val musicFolder = (shellFolder(CSIDL_MYMUSIC) / "MochiPlay").toString()
     private val playback = DesktopPlayback(scope)
     override val player: PlaybackSession get() = playback
+
+    fun bindMediaWindow(window: Long, store: AppStore) = playback.controls.bind(window.toCPointer()!!, store)
     private var filePicker: Job? = null
 
     init { initWindowsCache(filesDir) }

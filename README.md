@@ -35,7 +35,7 @@
 
 ### Windows 原生版
 
-在 Windows x64 上构建，解压生成的 ZIP，运行其中的 `MochiPlay.exe`。
+在 Windows x64 上安装 CMake 和 Visual Studio Build Tools（选择“使用 C++ 的桌面开发”，包含 MSVC 和 Windows 10/11 SDK），用于构建系统媒体控件。解压生成的 ZIP，运行其中的 `MochiPlay.exe`。
 
 ```powershell
 .\gradlew.bat :launchers:windows:packageWindowsNative

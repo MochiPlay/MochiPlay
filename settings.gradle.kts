@@ -10,6 +10,7 @@ dependencyResolutionManagement {
     repositories {
         google { content { includeGroupByRegex("com\\.android.*"); includeGroupByRegex("androidx.*"); includeGroupByRegex("com\\.google.*") } }
         maven("https://maven.bitsycore.com/releases") { content { includeGroupByRegex("com\\.bitsycore(\\..*)?") } }
+        maven("https://jitpack.io") { content { includeGroup("com.github.HChenX") } }
         mavenCentral()
     }
 }

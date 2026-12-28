@@ -58,6 +58,7 @@ kotlin {
             dependencies {
                 implementation("androidx.activity:activity-compose:1.13.1")
                 implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+                implementation("com.github.HChenX:SuperLyricApi:4.0")
                 for (lib in listOf("exoplayer", "exoplayer-hls", "session", "ui")) implementation("androidx.media3:media3-$lib:1.11.2")
             }
         }

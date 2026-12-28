@@ -23,7 +23,8 @@ import kotlinx.coroutines.launch
 class MochiPlaybackService : MediaSessionService() {
     private lateinit var exo: ExoPlayer
     private lateinit var session: MediaSession
-    private val playback get() = (application as AndroidPlatformOwner).platform.playback
+    private val platform get() = (application as AndroidPlatformOwner).platform
+    private val playback get() = platform.playback
     private var permissions: Job? = null
 
     override fun onCreate() {
@@ -42,6 +43,7 @@ class MochiPlaybackService : MediaSessionService() {
             exo = next
             controls.follow(next)
         }
+        platform.lyrics?.serviceStarted()
         if (exo.mediaItemCount > 0) permissions = controls.watchPermissions()
     }
 
@@ -55,6 +57,7 @@ class MochiPlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         permissions?.cancel()
+        platform.lyrics?.serviceStopped()
         playback.detach(exo)
         session.release()
         exo.release()

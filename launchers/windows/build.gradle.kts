@@ -5,6 +5,20 @@ plugins {
     id("com.bitsycore.compose-desktop-native.bridge")
 }
 
+// Build the C++/WinRT bridge with the Windows SDK, independently of Kotlin/Native's MinGW toolchain.
+val smtcDir = layout.buildDirectory.dir("smtc")
+val configureSmtc = tasks.register<Exec>("configureSmtc") {
+    inputs.file("src/smtc/CMakeLists.txt")
+    outputs.file(smtcDir.map { it.file("CMakeCache.txt") })
+    commandLine("cmake", "-S", "src/smtc", "-B", smtcDir.get(), "-A", "x64")
+}
+val buildSmtc = tasks.register<Exec>("buildSmtc") {
+    dependsOn(configureSmtc)
+    inputs.dir("src/smtc")
+    outputs.file(smtcDir.map { it.file("Release/MochiSmtc.dll") })
+    commandLine("cmake", "--build", smtcDir.get(), "--config", "Release")
+}
+
 val mpvRuntime = configurations.create("mpvRuntime") { isTransitive = false }
 dependencies {
     add(mpvRuntime.name, "org.openani.mediamp:mediamp-mpv-runtime-windows-x64:0.5.3@jar")
@@ -26,6 +40,7 @@ kotlin {
                     include("*.dll")
                     exclude("mediampv.dll")
                 }
+                from(buildSmtc)
                 into(outputDirectory)
             }
             linkTaskProvider.configure { dependsOn(provision) }

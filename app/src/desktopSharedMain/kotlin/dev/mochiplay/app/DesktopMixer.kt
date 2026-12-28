@@ -19,7 +19,7 @@ import kotlin.time.TimeSource
 
 /** One visible transport. The second audio deck only runs during a local transition. */
 internal class DesktopPlayback(private val scope: CoroutineScope) : CrossfadePlayback {
-    private val controls = DesktopSystemControls(this)
+    val controls = DesktopSystemControls(this)
     private val current = MutableStateFlow(PlaybackState())
     override val state = current.asStateFlow()
     private val fading = MutableStateFlow<MediaRef?>(null)

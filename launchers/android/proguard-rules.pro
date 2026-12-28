@@ -46,6 +46,13 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
+# WireCodec 通过 getDeclaredConstructor() 创建帧和嵌套结构。
+-keepclasseswithmembers,allowobfuscation class com.hchen.superlyricapi.** {
+    @com.hchen.superlyricapi.wire.Wire <fields>;
+    <init>();
+}
+-dontwarn android.os.ServiceManager
+
 # Optional JVM/desktop references that are not present on Android
 -dontwarn org.slf4j.**
 -dontwarn java.lang.management.**

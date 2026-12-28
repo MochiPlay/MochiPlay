@@ -38,6 +38,7 @@ interface AndroidPlatformOwner {
 
 class AndroidPlatform(private val app: Application) : Platform {
     internal val playback = AndroidPlayback(app)
+    internal val lyrics = if (Build.VERSION.SDK_INT >= 26) AndroidLyricPublisher() else null
     override val player: PlaybackSession get() = playback
     override val filesDir: String = app.filesDir.absolutePath
     init { CoverCache.setCacheDir(File(app.filesDir, "covers").absolutePath) }
@@ -49,7 +50,10 @@ class AndroidPlatform(private val app: Application) : Platform {
     private val transfers = AndroidTransfers(app)
     override val initialNetwork get() = transfers.network
 
-    fun connect(store: AppStore) = transfers.connect(store, scope, ::requestNotifications)
+    fun connect(store: AppStore) {
+        transfers.connect(store, scope, ::requestNotifications)
+        lyrics?.connect(store)
+    }
 
     private fun requestNotifications() {
         val current = host ?: return

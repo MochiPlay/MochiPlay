@@ -43,6 +43,7 @@ private fun enableDesktopAcrylic(hwnd: HWND): Boolean = memScoped {
 internal class WindowsChrome(
     private val state: WindowState,
     private val close: () -> Unit,
+    private val bindMediaWindow: (Long) -> () -> Unit,
 ) : WindowChrome {
     override val controlsInset = WindowControlsWidth
     private val dragAreas = mutableMapOf<Any, Rect>()
@@ -78,7 +79,11 @@ internal class WindowsChrome(
             val properties = SDL_GetWindowProperties(window)
             val hwnd = checkNotNull(SDL_GetPointerProperty(properties, SDL_PROP_WINDOW_WIN32_HWND_POINTER, null))
             attach(hwnd.reinterpret())
-            onDispose { detach() }
+            val unbindMedia = bindMediaWindow(hwnd.toLong())
+            onDispose {
+                unbindMedia()
+                detach()
+            }
         }
         SideEffect {
             if (density != scale) {

@@ -30,7 +30,9 @@ fun main() = nativeComposeApp {
         store.downloads.setDirectories(mapOf(musicFolderLabel() to platform.musicFolder))
     }
     val state = rememberWindowState(width = 1160.dp, height = 760.dp)
-    val chrome = remember { WindowsChrome(state, ::exitApplication) }
+    val chrome = remember(store) {
+        WindowsChrome(state, ::exitApplication) { window -> platform.bindMediaWindow(window, store) }
+    }
     Window(
         onCloseRequest = ::exitApplication,
         undecorated = true,
