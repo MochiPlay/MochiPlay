@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="136" height="26" viewBox="0 0 136 26">
+  <title>Windows x64</title>
+  <rect width="136" height="26" rx="13" fill="#F1DCC9"/>
+  <path d="M13 0H94V26H13A13 13 0 0 1 13 0" fill="#4E2C1E"/>
+  <path fill="#F1DCC9" d="M11 7h5.3v5.3H11zM17.7 7H23v5.3h-5.3zM11 13.7h5.3V19H11zM17.7 13.7H23V19h-5.3z"/>
+  <g font-family="Arial, sans-serif" font-weight="600" font-size="12" text-anchor="middle">
+    <text x="57" y="17.3" fill="#F1DCC9">Windows</text>
+    <text x="113" y="17.3" fill="#4E2C1E">x64</text>
+  </g>
+</svg>
