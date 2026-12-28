@@ -56,6 +56,7 @@ kotlin {
         androidMain {
             kotlin.srcDir("src/jvmMain/kotlin")
             dependencies {
+                implementation(project(":providers:applemusic"))
                 implementation("androidx.activity:activity-compose:1.13.1")
                 implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
                 implementation("com.github.HChenX:SuperLyricApi:4.0")

@@ -1,13 +1,19 @@
 package dev.mochiplay.app
 
+import android.app.ForegroundServiceStartNotAllowedException
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.os.Build
 import androidx.annotation.OptIn
 import androidx.compose.runtime.snapshotFlow
+import androidx.core.app.NotificationCompat
 import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.Futures
@@ -21,46 +27,96 @@ import kotlinx.coroutines.launch
 
 @OptIn(UnstableApi::class)
 class MochiPlaybackService : MediaSessionService() {
+    internal companion object {
+        const val ACTION_PLAY_REQUEST = "dev.mochiplay.app.action.PLAY_REQUEST"
+        private const val TRANSIENT_NOTIFICATION_ID = 242
+    }
+
     private lateinit var exo: ExoPlayer
-    private lateinit var session: MediaSession
+    private lateinit var controls: SystemControls
+    private var session: MediaSession? = null
     private val platform get() = (application as AndroidPlatformOwner).platform
     private val playback get() = platform.playback
     private var permissions: Job? = null
 
-    override fun onCreate() {
-        super.onCreate()
-        exo = playback.createPlayer()
-        val launch = requireNotNull(packageManager.getLaunchIntentForPackage(packageName))
-        val activity = PendingIntent.getActivity(this, 0, launch,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val controls = SystemControls(exo, playback) { (application as AndroidPlatformOwner).store }
-        session = MediaSession.Builder(this, controls)
-            .setSessionActivity(activity)
-            .build()
-        // The app shares this process; there is no Activity-owned controller to bind the service.
-        addSession(session)
-        playback.attach(exo) { next ->
-            exo = next
-            controls.follow(next)
-        }
-        platform.lyrics?.serviceStarted()
-        if (exo.mediaItemCount > 0) permissions = controls.watchPermissions()
-    }
-
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        super.onStartCommand(intent, flags, startId)
-        if (exo.mediaItemCount == 0) stopSelf(startId)
+        // Media3 1.11.2 sends an actionless foreground start on every notification update.
+        // An old one can reach us before this instance's first update. Passing it through
+        // would call stopSelf() even when a new app start is queued or already playing.
+        val hasOwner = playback.awaitingServiceStart || (session != null && playback.hasPlayRequest)
+        val selfStart = intent != null && intent.action == null && hasOwner
+        super.onStartCommand(if (selfStart) null else intent, flags, startId)
+        when {
+            selfStart -> acknowledgeForegroundStart()
+            intent?.action == ACTION_PLAY_REQUEST && playback.awaitingServiceStart -> startPlayback()
+            (intent == null || intent.action == ACTION_PLAY_REQUEST) && !hasOwner -> stopSelf(startId)
+        }
         return START_NOT_STICKY
     }
 
+    // A previous instance may have requested foreground service startup without this
+    // instance ever being promoted (for example, a paused load). Fulfil that obligation
+    // without requesting another service start or replacing the playback notification.
+    private fun acknowledgeForegroundStart() {
+        if (Build.VERSION.SDK_INT < 26) return
+        if (Build.VERSION.SDK_INT >= 29) {
+            if (foregroundServiceType != 0) return
+        } else if (isPlaybackOngoing) return
+        val channel = DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID
+        Util.ensureNotificationChannel(checkNotNull(getSystemService(NotificationManager::class.java)),
+            channel, getString(DefaultMediaNotificationProvider.DEFAULT_CHANNEL_NAME_RESOURCE_ID))
+        val notification = NotificationCompat.Builder(this, channel)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
+            .build()
+        try {
+            startForeground(TRANSIENT_NOTIFICATION_ID, notification)
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (e: IllegalStateException) {
+            if (Build.VERSION.SDK_INT < 31 || e !is ForegroundServiceStartNotAllowedException) throw e
+            android.util.Log.w("MochiPlaybackService", "Foreground start no longer allowed", e)
+        }
+    }
+
+    private fun startPlayback() {
+        val player = playback.createPlayer()
+        if (session == null) {
+            val launch = requireNotNull(packageManager.getLaunchIntentForPackage(packageName))
+            val activity = PendingIntent.getActivity(this, 0, launch,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            controls = SystemControls(player, playback) { (application as AndroidPlatformOwner).store }
+            // The app shares this process; there is no Activity-owned controller to bind the service.
+            session = MediaSession.Builder(this, controls)
+                .setSessionActivity(activity)
+                .build().also(::addSession)
+            platform.lyrics?.serviceStarted()
+        } else {
+            // A bound controller can keep the stopped service and its detached player alive.
+            permissions?.cancel()
+            controls.follow(player)
+            exo.release()
+        }
+        exo = player
+        playback.attach(player) { next ->
+            exo = next
+            controls.follow(next)
+        }
+        permissions = controls.watchPermissions()
+    }
+
     override fun onDestroy() {
-        permissions?.cancel()
-        platform.lyrics?.serviceStopped()
-        playback.detach(exo)
-        session.release()
-        exo.release()
+        session?.let {
+            session = null
+            permissions?.cancel()
+            platform.lyrics?.serviceStopped()
+            playback.detach(exo)
+            it.release()
+            exo.release()
+        }
         super.onDestroy()
     }
 }

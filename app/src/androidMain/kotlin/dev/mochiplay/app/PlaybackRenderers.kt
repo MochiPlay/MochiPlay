@@ -58,6 +58,11 @@ internal class PlaybackRenderers(
     override fun buildAudioRenderers(context: Context, extensionRendererMode: Int, mediaCodecSelector: MediaCodecSelector,
         enableDecoderFallback: Boolean, audioSink: AudioSink, eventHandler: Handler,
         eventListener: AudioRendererEventListener, out: ArrayList<Renderer>) {
+        // Prefer our packet decoder over the QTI codec, which can return a buffer before
+        // MediaCodecRenderer has an output format. Keep the original media source and seek map.
+        out.add(AlacAudioRenderer(eventHandler, eventListener, audioSink, mediaCodecSelector) { input ->
+            if (Build.VERSION.SDK_INT >= 34) usb?.inputFormat = input
+        })
         if (usb == null || Build.VERSION.SDK_INT < 34) {
             return super.buildAudioRenderers(context, extensionRendererMode, mediaCodecSelector,
                 enableDecoderFallback, audioSink, eventHandler, eventListener, out)

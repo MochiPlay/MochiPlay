@@ -44,6 +44,7 @@ import kotlin.math.sin
 @OptIn(UnstableApi::class)
 internal class AndroidPlayback(private val context: Context) : CrossfadePlayback, Player.Listener {
     private val service = Intent(context, MochiPlaybackService::class.java)
+        .setAction(MochiPlaybackService.ACTION_PLAY_REQUEST)
     private val main = Handler(Looper.getMainLooper())
     private val snapshot = MutableStateFlow(PlaybackState())
     override val state = snapshot.asStateFlow()
@@ -53,6 +54,9 @@ internal class AndroidPlayback(private val context: Context) : CrossfadePlayback
     var exo by mutableStateOf<ExoPlayer?>(null)
         private set
     private var request: PlayRequest? = null
+    internal val hasPlayRequest get() = request != null
+    internal var awaitingServiceStart = false
+        private set
     private var serial = 0L
     private var renderers: PlaybackRenderers? = null
     private var audioTrack: AudioSink.AudioTrackConfig? = null
@@ -130,6 +134,7 @@ internal class AndroidPlayback(private val context: Context) : CrossfadePlayback
     }
 
     internal fun attach(player: ExoPlayer, replace: (ExoPlayer) -> Unit) {
+        awaitingServiceStart = false
         replacePlayer = replace
         player.volume = state.value.volume
         observe(player)
@@ -138,6 +143,7 @@ internal class AndroidPlayback(private val context: Context) : CrossfadePlayback
     }
 
     internal fun detach(player: ExoPlayer) {
+        if (player !== exo) return
         replacePlayer = null
         finishTransition()
         main.removeCallbacks(clock)
@@ -209,7 +215,9 @@ internal class AndroidPlayback(private val context: Context) : CrossfadePlayback
             // The service starts on the user's playback request. Media3 promotes it once playing.
             try {
                 context.startService(service)
+                awaitingServiceStart = true
             } catch (_: IllegalStateException) {
+                awaitingServiceStart = false
                 snapshot.value = state.value.copy(buffering = false, error = text(Res.string.android_open_to_play))
             }
         }
@@ -425,13 +433,18 @@ internal class AndroidPlayback(private val context: Context) : CrossfadePlayback
     override fun stop() {
         finishTransition()
         request = null
+        awaitingServiceStart = false
         audioTrack = null
         main.removeCallbacks(clock)
         exo?.stop()
         exo?.clearMediaItems()
         snapshot.value = PlaybackState(volume = state.value.volume)
         // Source changes can synchronously replace the item; don't tear down its new player.
-        main.post { if (request == null) context.stopService(service) }
+        main.post {
+            // Stop is asynchronous. A subsequent load must start the service again rather than
+            // enqueueing a new track on the player that is about to be destroyed.
+            if (request == null && context.stopService(service)) exo?.let(::detach)
+        }
     }
 
     override fun release() {
