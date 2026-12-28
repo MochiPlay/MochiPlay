@@ -87,7 +87,7 @@ kotlin {
 
 compose.desktop {
     native {
-        icon { light.from("../desktop/src/main/resources/mochiplay.png") }
+        icon { light.from(fileTree("src/main/icons") { include("mochiplay-*.png") }) }
         fonts {
             bundleNotoSans.set(false)
             bundleNotoSansItalic.set(false)

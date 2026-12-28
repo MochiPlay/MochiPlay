@@ -52,7 +52,7 @@ fun main() {
             onCloseRequest = close
         ) {
             LaunchedEffect(window) { window.minimumSize = minimum }
-            MochiPlayApp(store) { DesktopTitleBar(state, icon, close) }
+            ProvideDesktopChrome(state, close) { MochiPlayApp(store) }
         }
     }
 }
