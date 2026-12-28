@@ -187,4 +187,4 @@ class AmpClient(internal val config: AmpConfig) {
     }
 }
 
-internal fun AmResponse.boundedBody(maxBytes: Int = 64 shl 20): ByteArray = readBounded(maxBytes)
+internal suspend fun AmResponse.boundedBody(maxBytes: Int = 64 shl 20): ByteArray = readCancellable(maxBytes)

@@ -73,6 +73,7 @@ class AmResponse(
     val body: ByteArray = ByteArray(0),
     private val closeableStream: (() -> Unit)? = null,
     val readChunk: ((buffer: ByteArray, offset: Int, length: Int) -> Int)? = null,
+    internal val readChunkSuspending: (suspend (ByteArray, Int, Int) -> Int)? = null,
 ) {
     val isSuccessful: Boolean get() = statusCode in 200..299
 
@@ -87,7 +88,20 @@ class AmResponse(
     fun readAllBytes(): ByteArray = readBounded(64 shl 20)
 
     internal fun readBounded(maxBytes: Int): ByteArray {
-        val reader = readChunk ?: return body.also { require(it.size <= maxBytes) { "HTTP response too large" } }
+        val reader = readChunk ?: return checkedBody(maxBytes)
+        return collectBytes(maxBytes, reader)
+    }
+
+    // Suspend on the channel in the request's own job. Only synchronous stream consumers
+    // (such as a platform InputStream) need the blocking readChunk bridge.
+    internal suspend fun readCancellable(maxBytes: Int = 64 shl 20): ByteArray {
+        val reader = readChunkSuspending ?: return readBounded(maxBytes)
+        return collectBytes(maxBytes) { bytes, offset, count -> reader(bytes, offset, count) }
+    }
+
+    private fun checkedBody(limit: Int): ByteArray = body.also { require(it.size <= limit) { "HTTP response too large" } }
+
+    private inline fun collectBytes(maxBytes: Int, reader: (ByteArray, Int, Int) -> Int): ByteArray {
         val length = header("Content-Length")?.toLongOrNull()?.takeIf {
             it >= 0 && header("Transfer-Encoding") == null && header("Content-Encoding").let { enc ->
                 enc == null || enc.equals("identity", true)

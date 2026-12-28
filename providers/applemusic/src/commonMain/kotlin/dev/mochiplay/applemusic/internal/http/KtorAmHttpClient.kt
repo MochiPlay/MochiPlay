@@ -219,7 +219,7 @@ class KtorAmHttpClient(
                 ) {
                     ByteArray(0)
                 } else {
-                    response.readAllBytes()
+                    response.readCancellable()
                 }
                 AmResponse(response.statusCode, response.statusMessage, response.headers, response.url, body)
             } finally {
@@ -263,6 +263,10 @@ class KtorAmHttpClient(
                         }
                     }
                     val ch = httpResp.bodyAsChannel()
+                    val read: suspend (ByteArray, Int, Int) -> Int = { buf, off, len ->
+                        val isClosed = dev.mochiplay.applemusic.internal.platform.amSynchronized(readLock) { responseClosed }
+                        if (isClosed) -1 else ch.readAvailable(buf, off, len)
+                    }
                     val amResp = AmResponse(
                         statusCode = code,
                         statusMessage = desc,
@@ -274,14 +278,8 @@ class KtorAmHttpClient(
                             }
                             done.complete(Unit)
                         },
-                        readChunk = { buf, off, len ->
-                            val isClosed = dev.mochiplay.applemusic.internal.platform.amSynchronized(readLock) { responseClosed }
-                            if (isClosed) -1
-                            else runBlocking {
-                                val n = ch.readAvailable(buf, off, len)
-                                if (n < 0) -1 else n
-                            }
-                        },
+                        readChunk = { buf, off, len -> runBlocking { read(buf, off, len) } },
+                        readChunkSuspending = read,
                     )
                     held.complete(amResp)
                     done.await()

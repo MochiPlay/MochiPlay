@@ -139,7 +139,8 @@ class RequestGate(maxParallel: Int, requestsPerSecond: Int, burst: Int) {
             } else if (rateLimited && response.statusCode < 500) observeSuccess((now() - begin).coerceAtLeast(1))
             if (response.readChunk == null) { release(); return response }
             return AmResponse(response.statusCode, response.statusMessage, response.headers, response.url, response.body,
-                closeableStream = { try { response.close() } finally { release() } }, readChunk = response.readChunk)
+                closeableStream = { try { response.close() } finally { release() } },
+                readChunk = response.readChunk, readChunkSuspending = response.readChunkSuspending)
         }
     }
 }
