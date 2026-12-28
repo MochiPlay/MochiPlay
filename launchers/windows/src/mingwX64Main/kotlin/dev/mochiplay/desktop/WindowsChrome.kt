@@ -2,58 +2,82 @@
 
 package dev.mochiplay.desktop
 
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowState
 import dev.mochiplay.app.WindowChrome
-import dev.mochiplay.i18n.*
+import dev.mochiplay.app.WindowControls
+import dev.mochiplay.app.WindowControlsWidth
+import dev.mochiplay.nativeui.setWindowResizing
 import kotlinx.cinterop.*
 import platform.windows.*
 import sdl3.*
-import ui.feice.mochi.basic.MochiBarGroup
-import ui.feice.mochi.basic.MochiBarGroupItem
-import ui.feice.mochi.theme.LocalContentColor
-import ui.feice.mochi.theme.MochiTheme
 import kotlin.math.roundToInt
 
 private const val CHROME_ID = 0x4d43uL
 
-internal class WindowsChrome(private val state: WindowState, private val close: () -> Unit) : WindowChrome {
-    override val controlsInset = 136.dp
-    override val dragAreas = mutableMapOf<Any, Rect>()
+// DWMWA_SYSTEMBACKDROP_TYPE = 38, DWMSBT_TRANSIENTWINDOW = 3 (Desktop Acrylic).
+// Older Windows versions retain the opaque theme when DWM declines the attribute.
+private fun enableDesktopAcrylic(hwnd: HWND): Boolean = memScoped {
+    val dwm = GetModuleHandleW("dwmapi.dll") ?: return@memScoped false
+    val setAttribute = GetProcAddress(dwm, "DwmSetWindowAttribute")
+        ?.reinterpret<CFunction<(HWND?, UInt, COpaquePointer?, UInt) -> Int>>() ?: return@memScoped false
+    fun set(attribute: UInt, value: Int): Boolean {
+        val data = alloc<IntVar>().apply { this.value = value }
+        return setAttribute(hwnd, attribute, data.ptr, sizeOf<IntVar>().toUInt()) == 0
+    }
+    if (!set(38u, 3)) return@memScoped false
+    // Let DWM antialias the edge of the same surface that supplies acrylic.
+    // DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND.
+    set(34u, -2)
+    set(33u, 2)
+    true
+}
+internal class WindowsChrome(
+    private val state: WindowState,
+    private val close: () -> Unit,
+) : WindowChrome {
+    override val controlsInset = WindowControlsWidth
+    private val dragAreas = mutableMapOf<Any, Rect>()
+
+    @Composable
+    override fun DragArea(modifier: Modifier) {
+        val key = remember(this) { Any() }
+        DisposableEffect(this) { onDispose { dragAreas.remove(key) } }
+        androidx.compose.foundation.layout.Spacer(modifier.onGloballyPositioned { dragAreas[key] = it.boundsInRoot() })
+    }
+
     private var buttons = Rect.Zero
     private var density = 1f
     private var handle: HWND? = null
     private var ref: StableRef<WindowsChrome>? = null
 
+    override var hasFrostedBackdrop by mutableStateOf(false)
+        private set
     @Composable
     override fun Controls(modifier: Modifier) {
         val scale = LocalDensity.current.density
+        val window = remember(this) {
+            memScoped {
+                val count = alloc<IntVar>()
+                val windows = checkNotNull(SDL_GetWindows(count.ptr))
+                try {
+                    check(count.value == 1)
+                    checkNotNull(windows[0])
+                } finally { SDL_free(windows) }
+            }
+        }
         DisposableEffect(this) {
-            attach()
+            val properties = SDL_GetWindowProperties(window)
+            val hwnd = checkNotNull(SDL_GetPointerProperty(properties, SDL_PROP_WINDOW_WIN32_HWND_POINTER, null))
+            attach(hwnd.reinterpret())
             onDispose { detach() }
         }
         SideEffect {
@@ -62,28 +86,20 @@ internal class WindowsChrome(private val state: WindowState, private val close: 
                 handle?.let(::shape)
             }
         }
-        val maximized = state.placement == WindowPlacement.Maximized
-        MochiBarGroup(modifier.onGloballyPositioned { buttons = it.boundsInRoot() }) {
-            WindowButton(WindowAction.Minimize, text(Res.string.window_minimize)) { state.isMinimized = true }
-            if (maximized) WindowButton(WindowAction.Restore, text(Res.string.window_restore), ::toggle)
-            else WindowButton(WindowAction.Maximize, text(Res.string.window_maximize), ::toggle)
-            WindowButton(WindowAction.Close, text(Res.string.window_close), close)
-        }
+        WindowControls(
+            maximized = state.placement == WindowPlacement.Maximized,
+            onMinimize = { state.isMinimized = true },
+            onToggleMaximize = ::toggle,
+            onClose = close,
+            modifier = modifier.onGloballyPositioned { buttons = it.boundsInRoot() },
+        )
     }
 
     private fun toggle() {
         state.placement = if (state.placement == WindowPlacement.Maximized) WindowPlacement.Floating else WindowPlacement.Maximized
     }
 
-    private fun attach() = memScoped {
-        // The launcher owns one SDL window. Get its HWND even when starting in the background.
-        val count = alloc<IntVar>()
-        val windows = checkNotNull(SDL_GetWindows(count.ptr))
-        val hwnd: HWND = try {
-            check(count.value == 1)
-            val properties = SDL_GetWindowProperties(windows[0])
-            checkNotNull(SDL_GetPointerProperty(properties, SDL_PROP_WINDOW_WIN32_HWND_POINTER, null)).reinterpret()
-        } finally { SDL_free(windows) }
+    private fun attach(hwnd: HWND) {
         val owner = StableRef.create(this@WindowsChrome)
         if (SetWindowSubclass(hwnd, chromeProc, CHROME_ID, owner.asCPointer().toLong().toULong()) == 0) {
             owner.dispose()
@@ -91,12 +107,48 @@ internal class WindowsChrome(private val state: WindowState, private val close: 
         }
         handle = hwnd
         ref = owner
+        hasFrostedBackdrop = enableDesktopAcrylic(hwnd)
+        shape(hwnd)
+    }
+
+    var renderResizeFrame: (() -> Unit)? = null
+    private var resizing = false
+    private var drawing = false
+
+    fun beginResize(hwnd: HWND) {
+        if (resizing) return
+        resizing = true
+        setWindowResizing(true)
+        // A fixed region clips a growing window; rebuilding it for every pixel forces extra paints.
+        if (!hasFrostedBackdrop) {
+            lastDiameter = -1
+            SetWindowRgn(hwnd, null, 0)
+        }
+    }
+
+    fun resized(hwnd: HWND) {
+        if (!resizing) return shape(hwnd)
+        if (drawing || IsIconic(hwnd) != 0) return
+        drawing = true
+        try {
+            renderResizeFrame?.invoke()
+        } finally {
+            drawing = false
+        }
+    }
+
+    fun endResize(hwnd: HWND) {
+        if (!resizing) return
+        resizing = false
+        setWindowResizing(false)
         shape(hwnd)
     }
 
     fun detach() {
         val hwnd = handle ?: return
         RemoveWindowSubclass(hwnd, chromeProc, CHROME_ID)
+        if (resizing) setWindowResizing(false)
+        resizing = false
         handle = null
         ref?.dispose()
         ref = null
@@ -107,7 +159,7 @@ internal class WindowsChrome(private val state: WindowState, private val close: 
     private var lastDiameter = -1
 
     fun shape(hwnd: HWND) = memScoped {
-        if (IsIconic(hwnd) != 0) return@memScoped
+        if (hasFrostedBackdrop || IsIconic(hwnd) != 0) return@memScoped
         val rect = alloc<RECT>()
         if (GetWindowRect(hwnd, rect.ptr) == 0) return@memScoped
         val width = rect.right - rect.left
@@ -183,45 +235,15 @@ private val chromeProc: SUBCLASSPROC = staticCFunction { hwnd: HWND?, message: U
             chrome.sizeLimits(window, l.toCPointer<MINMAXINFO>()!!.pointed)
             return@staticCFunction 0L
         }
-        WM_SIZE -> chrome.shape(window)
+        WM_SIZING -> chrome.beginResize(window)
+        WM_SIZE -> {
+            // SDL must publish the new pixel size before Compose measures the frame.
+            val result = DefSubclassProc(window, message, w, l)
+            chrome.resized(window)
+            return@staticCFunction result
+        }
+        WM_EXITSIZEMOVE -> chrome.endResize(window)
         WM_NCDESTROY -> chrome.detach()
     }
     DefSubclassProc(window, message, w, l)
-}
-
-private enum class WindowAction { Minimize, Maximize, Restore, Close }
-
-@Composable
-private fun RowScope.WindowButton(action: WindowAction, label: String, onClick: () -> Unit) {
-    val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    val destructive = action == WindowAction.Close && hovered
-    val ink = if (destructive) MochiTheme.colorScheme.onError else LocalContentColor.current
-    val fill = when {
-        destructive -> MochiTheme.colorScheme.error
-        hovered -> ink.copy(alpha = .1f)
-        else -> Color.Transparent
-    }
-    MochiBarGroupItem(onClick, Modifier.hoverable(interaction).semantics { contentDescription = label }) {
-        Box(Modifier.size(34.dp).background(fill, CircleShape), contentAlignment = Alignment.Center) {
-            Canvas(Modifier.size(16.dp)) {
-                val pen = 1.5.dp.toPx()
-                fun line(x1: Int, y1: Int, x2: Int, y2: Int) {
-                    val unit = size.width / 16f
-                    drawLine(ink, Offset(x1 * unit, y1 * unit), Offset(x2 * unit, y2 * unit), pen, StrokeCap.Round)
-                }
-                when (action) {
-                    WindowAction.Minimize -> line(2, 8, 14, 8)
-                    WindowAction.Close -> { line(3, 3, 13, 13); line(3, 13, 13, 3) }
-                    WindowAction.Maximize -> drawRoundRect(ink, Offset(2.5.dp.toPx(), 2.5.dp.toPx()), Size(11.dp.toPx(), 11.dp.toPx()),
-                        androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()), style = Stroke(pen))
-                    WindowAction.Restore -> {
-                        drawRoundRect(ink, Offset(2.dp.toPx(), 5.dp.toPx()), Size(9.dp.toPx(), 9.dp.toPx()),
-                            androidx.compose.ui.geometry.CornerRadius(1.5.dp.toPx()), style = Stroke(pen))
-                        line(5, 2, 14, 2); line(14, 2, 14, 11)
-                    }
-                }
-            }
-        }
-    }
 }
