@@ -8,6 +8,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.PointerInputModifierNode
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.WindowPlacement
@@ -40,6 +45,19 @@ private fun enableDesktopAcrylic(hwnd: HWND): Boolean = memScoped {
     set(33u, 2)
     true
 }
+
+// A caption participates in Compose's normal z-order, clipping and pointer hit testing.
+// Windows handles the drag itself; the marker never consumes a Compose gesture.
+internal class CaptionNode : Modifier.Node(), PointerInputModifierNode {
+    override fun onPointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) = Unit
+    override fun onCancelPointerInput() = Unit
+}
+
+private data object Caption : ModifierNodeElement<CaptionNode>() {
+    override fun create() = CaptionNode()
+    override fun update(node: CaptionNode) = Unit
+}
+
 internal class WindowsChrome(
     private val state: WindowState,
     private val close: () -> Unit,
@@ -52,10 +70,12 @@ internal class WindowsChrome(
     override fun DragArea(modifier: Modifier) {
         val key = remember(this) { Any() }
         DisposableEffect(this) { onDispose { dragAreas.remove(key) } }
-        androidx.compose.foundation.layout.Spacer(modifier.onGloballyPositioned { dragAreas[key] = it.boundsInRoot() })
+        androidx.compose.foundation.layout.Spacer(modifier.onGloballyPositioned {
+            dragAreas[key] = it.boundsInRoot()
+        }.then(Caption))
     }
 
-    private var buttons = Rect.Zero
+    var isCaption: ((Offset) -> Boolean)? = null
     private var density = 1f
     private var handle: HWND? = null
     private var ref: StableRef<WindowsChrome>? = null
@@ -96,7 +116,7 @@ internal class WindowsChrome(
             onMinimize = { state.isMinimized = true },
             onToggleMaximize = ::toggle,
             onClose = close,
-            modifier = modifier.onGloballyPositioned { buttons = it.boundsInRoot() },
+            modifier = modifier,
         )
     }
 
@@ -211,7 +231,8 @@ internal class WindowsChrome(
             }
         }
         val pos = Offset(x.toFloat(), y.toFloat())
-        if (!buttons.contains(pos) && dragAreas.values.any { it.contains(pos) }) HTCAPTION else HTCLIENT
+        // Bounds are only a fast rejection for the rest of the window, never proof of a hit.
+        if (dragAreas.values.any { it.contains(pos) } && isCaption?.invoke(pos) == true) HTCAPTION else HTCLIENT
     }
 
     fun sizeLimits(hwnd: HWND, info: MINMAXINFO) = memScoped {

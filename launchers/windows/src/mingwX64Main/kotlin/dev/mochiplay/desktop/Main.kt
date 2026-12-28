@@ -1,3 +1,5 @@
+@file:Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER") // Pinned SDL bridge: root rendering and pointer hit tests.
+
 package dev.mochiplay.desktop
 
 import androidx.compose.foundation.layout.Box
@@ -5,6 +7,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.node.HitTestResult
+import androidx.compose.ui.node.Nodes
+import androidx.compose.ui.node.visitAncestors
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.rememberWindowState
 import com.compose.sdl.*
@@ -56,7 +62,6 @@ fun main() = nativeComposeApp {
 
 // The pinned SDL bridge only exposes a public onFrame probe that forces continuous
 // rendering. Use the window's regular frame path just while Win32 owns the event loop.
-@Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
 private fun ApplicationScope.attachWindowRenderer(chrome: WindowsChrome): () -> Unit {
     val window = (this as ApplicationScopeImpl).runtime.windows.singleOrNull() ?: return {}
     // App content is recorded in a Picture. Only the host root sees the live GL surface.
@@ -66,10 +71,30 @@ private fun ApplicationScope.attachWindowRenderer(chrome: WindowsChrome): () -> 
         bindWindowGlass(drawContext.canvas)
         drawContent()
     }
+    // Query the same pointer path as SDL, including the popup layer, without dispatching an event.
+    val hits = HitTestResult()
+    chrome.isCaption = { position ->
+        root.hitTest(position, hits, PointerType.Mouse)
+        val caption = hits.onlyCaptionHit()
+        hits.clear()
+        caption
+    }
     chrome.renderResizeFrame = { window.renderFrame() }
     return {
+        chrome.isCaption = null
         chrome.renderResizeFrame = null
         if (root.isAttached) root.modifier = original
         unbindWindowGlass()
     }
+}
+
+// A foreground sibling may share pointer input with the caption underneath it. Only
+// accept a single path: every hit before the marker must be one of its ancestors.
+private fun HitTestResult.onlyCaptionHit(): Boolean {
+    val caption = lastOrNull() as? CaptionNode ?: return false
+    var index = lastIndex - 1
+    caption.visitAncestors(Nodes.PointerInput.mask) { ancestor ->
+        if (index >= 0 && this[index] === ancestor) index--
+    }
+    return index < 0
 }
