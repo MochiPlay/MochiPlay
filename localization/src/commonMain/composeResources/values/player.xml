@@ -24,8 +24,8 @@
     <string name="player_repeat_off">Turn off Repeat</string>
     <string name="player_autoplay_on">Turn on Autoplay</string>
     <string name="player_autoplay_off">Turn off Autoplay</string>
-    <string name="player_transition_on">Turn on Transition</string>
-    <string name="player_transition_off">Turn off Transition</string>
+    <string name="player_transition_on">Turn on Crossfade</string>
+    <string name="player_transition_off">Turn off Crossfade</string>
 
     <string name="player_expand">Expand player</string>
     <string name="player_fullscreen">Fullscreen player</string>

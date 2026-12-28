@@ -3,6 +3,7 @@
     <string name="nav_discover">新发现</string>
     <string name="nav_radio">广播</string>
     <string name="nav_library">资料库</string>
+    <string name="nav_pins">置顶</string>
     <string name="nav_search">搜索</string>
     <string name="nav_album">专辑</string>
     <string name="nav_artist">艺人</string>

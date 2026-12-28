@@ -27,6 +27,10 @@
     <string name="settings_off">關閉</string>
     <string name="settings_minutes">%1$s 分鐘</string>
     <string name="settings_autoplay">自動接續播放</string>
+    <string name="settings_crossfade">交叉淡入淡出</string>
+    <string name="settings_crossfade_duration">淡入淡出時間</string>
+    <string name="settings_seconds">%1$s 秒</string>
+    <string name="settings_preload_next">預載下一首歌的開頭</string>
     <string name="settings_spatial_audio">沉浸環繞聲</string>
     <string name="settings_spatial_audio_note">開啟時優先播放杜比全景聲／杜比音訊，高於預設音質規則；關閉時按音質規則選擇。播放時仍可手動切換。</string>
     <string name="settings_quality">音訊質素</string>
@@ -76,6 +80,12 @@
     <string name="settings_sign_in_email_hint">使用與 Apple Music 訂閱關聯的 Apple ID。</string>
     <string name="settings_sign_in_password_hint">僅傳送給 Apple，用於建立此裝置工作階段。</string>
     <string name="settings_sign_in_code_hint">輸入傳送到你信任裝置或手機的驗證碼。</string>
+    <string name="settings_sign_in_more">更多驗證方式</string>
+    <string name="settings_sign_in_method_hint">選擇如何接收驗證碼。</string>
+    <string name="settings_sign_in_device">使用受信任裝置上的驗證碼</string>
+    <string name="settings_sign_in_sms">短訊驗證碼</string>
+    <string name="settings_sign_in_phone_hint">選擇接收短訊的受信任電話號碼。</string>
+    <string name="settings_sign_in_sms_hint">輸入短訊中的 6 位數驗證碼。</string>
     <string name="settings_sign_in_working">正在登入…</string>
     <string name="settings_sign_in_network">無法連接至 %1$s。請檢查網絡連線後再試。</string>
     <string name="settings_sign_in_continue">繼續</string>

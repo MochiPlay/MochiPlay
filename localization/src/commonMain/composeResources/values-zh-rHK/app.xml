@@ -3,6 +3,7 @@
     <string name="nav_discover">最新</string>
     <string name="nav_radio">電台</string>
     <string name="nav_library">資料庫</string>
+    <string name="nav_pins">置頂</string>
     <string name="nav_search">搜尋</string>
     <string name="nav_album">專輯</string>
     <string name="nav_artist">藝人</string>

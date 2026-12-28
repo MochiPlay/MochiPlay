@@ -24,8 +24,8 @@
     <string name="player_repeat_off">關閉循環播放</string>
     <string name="player_autoplay_on">開啟自動連播</string>
     <string name="player_autoplay_off">關閉自動連播</string>
-    <string name="player_transition_on">開啟過渡</string>
-    <string name="player_transition_off">關閉過渡</string>
+    <string name="player_transition_on">開啟交叉淡入淡出</string>
+    <string name="player_transition_off">關閉交叉淡入淡出</string>
 
     <string name="player_expand">展開現正播放</string>
     <string name="player_fullscreen">全螢幕播放器</string>

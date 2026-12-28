@@ -27,6 +27,10 @@
     <string name="settings_off">Off</string>
     <string name="settings_minutes">%1$s min</string>
     <string name="settings_autoplay">Autoplay</string>
+    <string name="settings_crossfade">Crossfade</string>
+    <string name="settings_crossfade_duration">Crossfade duration</string>
+    <string name="settings_seconds">%1$s sec</string>
+    <string name="settings_preload_next">Preload next song’s intro</string>
     <string name="settings_spatial_audio">Immersive Surround Sound</string>
     <string name="settings_spatial_audio_note">When on, Dolby Atmos / Dolby Audio is preferred over your default quality rule. When off, tracks follow your quality rule. You can still switch manually while playing.</string>
     <string name="settings_quality">Audio quality</string>
@@ -76,6 +80,12 @@
     <string name="settings_sign_in_email_hint">Use the Apple ID linked to your Apple Music subscription.</string>
     <string name="settings_sign_in_password_hint">Sent only to Apple to establish this device session.</string>
     <string name="settings_sign_in_code_hint">Enter the verification code sent to your trusted devices or phone.</string>
+    <string name="settings_sign_in_more">More verification methods</string>
+    <string name="settings_sign_in_method_hint">Choose how to receive your code.</string>
+    <string name="settings_sign_in_device">Use the code on a trusted device</string>
+    <string name="settings_sign_in_sms">Text me a code</string>
+    <string name="settings_sign_in_phone_hint">Choose a trusted phone number to receive the text.</string>
+    <string name="settings_sign_in_sms_hint">Enter the 6-digit code Apple sent by text.</string>
     <string name="settings_sign_in_working">Signing in…</string>
     <string name="settings_sign_in_network">Could not connect to %1$s. Check your internet connection and try again.</string>
     <string name="settings_sign_in_continue">Continue</string>

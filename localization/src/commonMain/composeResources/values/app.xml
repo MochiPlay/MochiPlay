@@ -3,6 +3,7 @@
     <string name="nav_discover">New</string>
     <string name="nav_radio">Radio</string>
     <string name="nav_library">Library</string>
+    <string name="nav_pins">Pins</string>
     <string name="nav_search">Search</string>
     <string name="nav_album">Album</string>
     <string name="nav_artist">Artist</string>
