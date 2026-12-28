@@ -650,9 +650,14 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
                 val target = fromDisk?.first ?: prepared?.takeIf { it.variant == variant }?.target
                     ?: withContext(Dispatchers.Default) { p.playback?.resolve(t,variant) } ?: error(text(Res.string.app_play_error))
                 currentCoroutineContext().ensureActive()
-                chosen = variant
                 val resolved = (target as? PlayTarget.File)?.streamFormat
-                val rendition = if (resolved != null && variant != null) variant.copy(format = resolved) else variant
+                // Reflect the actual tier in the picker without changing the saved Hi-Res preference.
+                val actual = if (resolved?.quality != null && variant != null && resolved.quality != variant.format.quality) {
+                    t.variants.singleOrNull { it.stream && it.format.quality == resolved.quality &&
+                        it.format.codec.equals(resolved.codec, ignoreCase = true) }
+                } else null
+                chosen = actual ?: variant
+                val rendition = if (resolved != null) chosen?.copy(format = resolved) else chosen
                 val request = PlayRequest(t, target, rendition, start, play, outputMode)
                 val previous = session.state.value
                 val fade = if (transition && crossfadeEnabled && previous.ref == old.ref) {

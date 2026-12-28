@@ -28,6 +28,7 @@ import dev.mochiplay.applemusic.internal.platform.amLogError
 import dev.mochiplay.applemusic.internal.platform.amNanoTime
 import dev.mochiplay.applemusic.internal.platform.amSynchronized
 import dev.mochiplay.applemusic.mp4.AlacFragmentWavDecoder
+import dev.mochiplay.provider.AudioFormat
 import dev.mochiplay.provider.AudioVariant
 import dev.mochiplay.provider.PlayTarget
 import dev.mochiplay.provider.Quality
@@ -70,7 +71,7 @@ internal class AppleMusicStreamServer(
 
     /** Resolves (or reuses a prefetched) streaming loopback URI for immediate playback. */
     suspend fun resolve(client: AmCoreClient, track: Track, variant: AudioVariant?): PlayTarget.File {
-        val session = getOrPrepare(client, track, variant)
+        val session = getOrPrepare(client, track, variant, forPlayback = true)
         return PlayTarget.File(session.entryUrl, streamFormat = session.streamFormat)
     }
 
@@ -108,7 +109,8 @@ internal class AppleMusicStreamServer(
         client: AmCoreClient,
         track: Track,
         variant: AudioVariant?,
-    ): AppleStreamSession = sessions.getOrPrepare(AppleStreamKey(client.accountId, track.id, variant)) {
+        forPlayback: Boolean = false,
+    ): AppleStreamSession = sessions.getOrPrepare(AppleStreamKey(client.accountId, track.id, variant), forPlayback) {
         prepareSession(client, track, variant)
     }
 
@@ -200,6 +202,8 @@ internal class AppleMusicStreamServer(
                 )
                 val prefix = makePrefix(track.id)
                 val session = ClassicStreamSession(
+                    streamFormat = AudioFormat(quality = if (quality == Quality.EFFICIENT) Quality.EFFICIENT else Quality.HIGH,
+                        codec = "AAC", bitrate = asset.bitRate().takeIf { it > 0 }),
                     prefix = prefix,
                     reader = reader,
                     loopback = loopback,
@@ -300,7 +304,6 @@ internal class AppleMusicStreamServer(
     ) : AppleStreamSession {
         override val streamFormat = prepared.streamFormat
         @Volatile override var reusable = true
-            private set
         private val cacheLock = AmLock()
         private val segCache = LinkedHashMap<Int, ByteArray>() // bounded LRU
         private var cachedBytes = 0L
@@ -500,10 +503,12 @@ internal class AppleMusicStreamServer(
      * Full HTTP Range / 206 support with a bounded 2 MiB block cache.
      */
     private class ClassicStreamSession(
+        override val streamFormat: AudioFormat,
         override val prefix: String,
         private val reader: RandomAccessReader,
         private val loopback: LoopbackStreamServer,
     ) : AppleStreamSession {
+        @Volatile override var reusable = true
         override var entryUrl = ""
             private set
 

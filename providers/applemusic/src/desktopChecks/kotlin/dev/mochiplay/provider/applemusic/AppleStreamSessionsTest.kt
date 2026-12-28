@@ -25,7 +25,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 
 class AppleStreamSessionsTest {
-    private class Session(override val prefix: String) : AppleStreamSession {
+    private class Session(override val prefix: String, override val streamFormat: AudioFormat? = null) : AppleStreamSession {
         override val entryUrl = "memory:$prefix"
         override var reusable = true
         override suspend fun preloadHead(maxBytes: Long) = Unit
@@ -85,7 +85,36 @@ class AppleStreamSessionsTest {
     }
 
     @Test
-    fun onlineSelectionRequiresTheRequestedSampleRateTier() {
+    fun prefetchedFallbackPlaysOnceAndReselectionRechecksTheTrack() = runBlocking {
+        val pool = AppleStreamSessions(3) {}
+        try {
+            for (tier in listOf(Quality.LOSSLESS, Quality.HIGH)) {
+                val key = AppleStreamKey("account", "song-$tier", variant(Quality.HI_RES))
+                val fallback = Session("fallback", AudioFormat(tier))
+                pool.getOrPrepare(key) { fallback }
+                assertSame(fallback, pool.getOrPrepare(key, forPlayback = true) { error("Lost prefetch") })
+                val refreshed = Session("hi-res", AudioFormat(Quality.HI_RES))
+                assertSame(refreshed, pool.getOrPrepare(key, forPlayback = true) { refreshed })
+                assertSame(refreshed, pool.getOrPrepare(key, forPlayback = true) { error("Lost Hi-Res") })
+            }
+        } finally {
+            pool.close()
+        }
+    }
+
+    @Test
+    fun onlyExplicitLossyStereoConfirmsAacWhenThereIsNoMaster() {
+        fun checkSong(attrs: String) = catalogOffersOnlyLossyStereo(
+            kotlinx.serialization.json.Json.parseToJsonElement(attrs) as kotlinx.serialization.json.JsonObject
+        )
+        assertEquals(true, checkSong("""{"audioVariants":["lossy-stereo"]}"""))
+        assertEquals(false, checkSong("""{"audioVariants":["lossy-stereo","lossless"]}"""))
+        assertEquals(false, checkSong("""{"audioTraits":["hi-res-lossless"],"audioVariants":["lossy-stereo"]}"""))
+        assertEquals(false, checkSong("{}"))
+    }
+
+    @Test
+    fun hiResPrefersTheBestAlacAndOnlyFallsBackToConfirmedAac() = runBlocking {
         val http = object : AmHttpClient {
             override suspend fun execute(request: AmRequest): AmResponse = error("Unexpected network call")
         }
@@ -94,8 +123,23 @@ class AppleStreamSessionsTest {
         fun alac(rate: Int) = "#EXT-X-STREAM-INF:CODECS=\"alac\",AUDIO=\"audio-alac-stereo-$rate-24\"\n$rate.m3u8\n"
         val cd = alac(48_000)
         val hi = alac(96_000)
-        assertNull(selector.selectStreamingAlac(hi.replace("\"alac\"", "\"mp4a.40.2\""), base, Quality.HI_RES))
-        assertNull(selector.selectStreamingAlac(cd, base, Quality.HI_RES))
+        val conflict = hi.replace("\"alac\"", "\"mp4a.40.2\"")
+        assertNull(prepareOnlineHls(variant(Quality.HI_RES)) { selector.selectStreamingAlac(conflict, base, Quality.HI_RES) })
+        val aac = "#EXT-X-STREAM-INF:CODECS=\"mp4a.40.2\",BANDWIDTH=256000\naac.m3u8\n"
+        for (tier in listOf(Quality.HI_RES, Quality.LOSSLESS)) {
+            assertNull(prepareOnlineHls(variant(tier)) { selector.selectStreamingAlac(aac, base, tier) })
+            assertFailsWith<AppleLosslessUnavailable> {
+                prepareOnlineHls(variant(tier)) { selector.selectStreamingAlac("#EXTM3U\n", base, tier) }
+            }
+        }
+        val fallback = selector.selectStreamingAlac(aac + alac(44_100) + cd, base, Quality.HI_RES)!!
+        assertEquals("https://example.org/48000.m3u8", fallback.uri)
+        assertEquals(Quality.LOSSLESS, fallback.streamFormat.quality)
+        assertEquals(48_000, fallback.streamFormat.sampleRate)
+        assertEquals(24, fallback.streamFormat.bitDepth)
+        val shortRate = cd.replace("48000-24", "44.1-24")
+        assertEquals(44_100, selector.selectStreamingAlac(shortRate, base, Quality.HI_RES)?.sampleRate)
+        assertEquals(96_000, selector.selectStreamingAlac(cd + alac(96), base, Quality.HI_RES)?.sampleRate)
         assertNull(selector.selectStreamingAlac(hi, base, Quality.LOSSLESS))
         assertEquals(48_000, selector.selectStreamingAlac(cd + hi, base, Quality.LOSSLESS)?.sampleRate)
         assertEquals(96_000, selector.selectStreamingAlac(cd + hi, base, Quality.HI_RES)?.sampleRate)

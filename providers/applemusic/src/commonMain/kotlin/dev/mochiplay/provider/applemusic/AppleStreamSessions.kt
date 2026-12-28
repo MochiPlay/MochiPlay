@@ -26,7 +26,10 @@ internal class AppleLosslessUnavailable(cause: Throwable? = null) :
 internal val AudioVariant?.requiresLossless: Boolean
     get() = this?.format?.quality == Quality.LOSSLESS || this?.format?.quality == Quality.HI_RES
 
-/** A null result permits the caller to try AAC. Explicit lossless requests never take that route. */
+/** A per-song catalog response or playlist explicitly offers lossy stereo but no eligible ALAC. */
+internal class AacOnlyRendition : Exception()
+
+/** A failed lookup or a malformed playlist is not evidence that the song is AAC-only. */
 internal suspend fun <T : Any> prepareOnlineHls(variant: AudioVariant?, prepare: suspend () -> T?): T? {
     val quality = variant?.format?.quality
     val spatial = variant?.format?.spatial
@@ -38,6 +41,9 @@ internal suspend fun <T : Any> prepareOnlineHls(variant: AudioVariant?, prepare:
         prepare()
     } catch (e: CancellationException) {
         throw e
+    } catch (_: AacOnlyRendition) {
+        currentCoroutineContext().ensureActive()
+        return null
     } catch (e: Exception) {
         currentCoroutineContext().ensureActive()
         if (lossless) throw AppleLosslessUnavailable(e)
@@ -65,7 +71,7 @@ internal interface AppleStreamSession {
     val prefix: String
     val entryUrl: String
     val streamFormat: AudioFormat? get() = null
-    val reusable: Boolean get() = true
+    var reusable: Boolean
     suspend fun preloadHead(maxBytes: Long)
     fun clearMemory()
 }
@@ -81,20 +87,32 @@ internal class AppleStreamSessions(
     private val inflight = mutableMapOf<AppleStreamKey, Preparation>()
     private class Preparation(val task: Deferred<AppleStreamSession>, var waiters: Int = 0)
 
-    suspend fun getOrPrepare(key: AppleStreamKey, prepare: suspend () -> AppleStreamSession): AppleStreamSession {
+    suspend fun getOrPrepare(
+        key: AppleStreamKey,
+        forPlayback: Boolean = false,
+        prepare: suspend () -> AppleStreamSession,
+    ): AppleStreamSession {
+        // A lower tier may be prefetched once. Keep the live URL registered, but a new
+        // request for the higher tier must inspect the track's manifest again.
+        fun consume(session: AppleStreamSession): AppleStreamSession {
+            val actual = session.streamFormat?.quality
+            if (forPlayback && (key.quality == Quality.HI_RES || key.quality == Quality.LOSSLESS) &&
+                actual != null && actual != key.quality) session.reusable = false
+            return session
+        }
         currentCoroutineContext().ensureActive()
         val pending = amSynchronized(lock) {
             sessions[key]?.takeIf { it.reusable }?.let {
                 sessions.remove(key)
                 sessions[key] = it
-                return it
+                return consume(it)
             }
             inflight.getOrPut(key) {
                 Preparation(scope.async(start = CoroutineStart.LAZY) { prepareAndPublish(key, prepare) })
             }.also { it.waiters++ }
         }
         try {
-            return pending.task.await()
+            return consume(pending.task.await())
         } finally {
             val cancel = amSynchronized(lock) {
                 pending.waiters--

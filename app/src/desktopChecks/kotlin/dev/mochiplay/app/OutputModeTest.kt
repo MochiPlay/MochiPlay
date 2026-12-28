@@ -19,6 +19,7 @@ internal class OutputFixture : Platform, PlaybackSession {
             variants = listOf(hires, lossless, aac))
     }
     var failNext = false
+    var resolvedFormat: AudioFormat? = null
     var last: PlayRequest? = null
     override val player get() = this
     override val outputModes = OutputMode.entries
@@ -59,6 +60,7 @@ internal class OutputFixture : Platform, PlaybackSession {
                     failNext = false
                     error("temporary failure")
                 }
+                resolvedFormat?.let { return PlayTarget.File("memory:${track.id}", streamFormat = it) }
                 return PlayTarget.Managed(track.id)
             }
         }
@@ -70,6 +72,39 @@ internal suspend fun AppStore.awaitPlayback(predicate: (PlaybackState) -> Boolea
 }
 
 class OutputModeTest {
+    @Test fun losslessFallbackShowsThePlayingTierWithoutChangingHiResPreference() = runBlocking {
+        I18n.useLanguage("zh-CN")
+        withContext(Dispatchers.Main) {
+            val f = OutputFixture()
+            val store = AppStore(f, f.provider)
+            try {
+                store.accept()
+                store.wifiQuality = Quality.HI_RES
+                val fallback = f.lossless.format.copy(sampleRate = 48_000, bitDepth = 24)
+                f.resolvedFormat = fallback
+                store.play(f.tracks.first(), f.tracks)
+                store.awaitPlayback { it.playing && it.format == fallback }
+                assertEquals(f.lossless, store.chosen)
+                assertEquals(Quality.HI_RES, store.wifiQuality)
+                f.resolvedFormat = f.aac.format.copy(bitrate = 256_000)
+                store.next()
+                store.awaitPlayback { it.playing && it.ref == f.tracks[1].ref }
+                assertEquals(f.aac, store.chosen)
+                assertEquals("AAC", store.playback.format?.codec)
+                f.resolvedFormat = null
+                store.next()
+                store.awaitPlayback { it.playing && it.ref == f.tracks[2].ref }
+                assertEquals(f.hires, store.chosen)
+                store.playIndex(0)
+                store.awaitPlayback { it.playing && it.ref == f.tracks[0].ref }
+                assertEquals(f.hires, store.chosen)
+            } finally {
+                store.close()
+                f.dir.deleteRecursively()
+            }
+        }
+    }
+
     @Test fun retrySelectionAndOutputChangesPreservePositionAndPlayIntent() = runBlocking {
         I18n.useLanguage("zh-CN")
         withContext(Dispatchers.Main) {
