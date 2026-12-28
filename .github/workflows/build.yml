@@ -148,6 +148,59 @@ jobs:
           :launchers:windows:packageReleaseComposeResourcesMingwX64
           :launchers:windows:packageWindowsNative
 
+      - name: Build Windows NSIS installer
+        shell: pwsh
+        run: |
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue)?.Source
+          if (-not $makensis) {
+            foreach ($candidate in @("C:\Program Files (x86)\NSIS\makensis.exe", "C:\Program Files\NSIS\makensis.exe")) {
+              if (Test-Path $candidate) { $makensis = $candidate; break }
+            }
+          }
+          if (-not $makensis) {
+            choco install nsis -y --no-progress | Out-Host
+            $makensis = (Get-Command makensis -ErrorAction SilentlyContinue)?.Source
+            if (-not $makensis) { $makensis = "C:\Program Files (x86)\NSIS\makensis.exe" }
+          }
+          if (-not (Test-Path $makensis)) {
+            throw "makensis not found after installation."
+          }
+
+          $version = if ("${{ github.ref }}" -like "refs/tags/v*") {
+            "${{ github.ref_name }}".Substring(1)
+          } else {
+            $m = Select-String -Path "build.gradle.kts" -Pattern 'version\s*=\s*"([^"]+)"' | Select-Object -First 1
+            if ($m) { $m.Matches[0].Groups[1].Value } else { "0.1.0" }
+          }
+          $numericParts = @((($version -split '[-+]')[0] -split '\.') | Where-Object { $_ -match '^\d+$' })
+          while ($numericParts.Count -lt 4) { $numericParts += "0" }
+          $viVersion = ($numericParts[0..3]) -join '.'
+
+          $stageRoot = Join-Path $env:RUNNER_TEMP "nsis-stage"
+          if (Test-Path $stageRoot) { Remove-Item -Recurse -Force $stageRoot }
+          Expand-Archive -Path "build/distributions/MochiPlay-Windows-x64-Native.zip" -DestinationPath $stageRoot -Force
+          $sourceDir = Join-Path $stageRoot "MochiPlay"
+          $sizeBytes = (Get-ChildItem -Path $sourceDir -File | Measure-Object -Property Length -Sum).Sum
+          $sizeKb = [Math]::Max(1, [int][Math]::Ceiling($sizeBytes / 1024))
+
+          $outExe = Join-Path (Resolve-Path "build/distributions").Path "MochiPlay-Windows-x64-Setup.exe"
+          $iconFile = (Resolve-Path "launchers/desktop/src/main/icons/MochiPlay.ico").Path
+          $nsiScript = (Resolve-Path "launchers/windows/installer/MochiPlay.nsi").Path
+
+          Write-Host "Building NSIS installer v$version ($viVersion), estimated size ${sizeKb} KB..."
+          & $makensis /V3 /INPUTCHARSET UTF8 `
+            "/DAPP_VERSION=$version" `
+            "/DVI_VERSION=$viVersion" `
+            "/DSOURCE_DIR=$sourceDir" `
+            "/DOUT_FILE=$outExe" `
+            "/DICON_FILE=$iconFile" `
+            "/DESTIMATED_SIZE_KB=$sizeKb" `
+            $nsiScript
+          if ($LASTEXITCODE -ne 0) {
+            throw "makensis failed with exit code $LASTEXITCODE"
+          }
+          Get-Item $outExe | Select-Object FullName, Length
+
       - name: Upload Windows Debug package
         uses: actions/upload-artifact@v4
         with:
@@ -155,9 +208,64 @@ jobs:
           path: build/distributions/MochiPlay-Windows-x64-Native-Debug.zip
           if-no-files-found: error
 
-      - name: Upload Windows Release package
+      - name: Upload Windows Release packages
         uses: actions/upload-artifact@v4
         with:
           name: windows-release
-          path: build/distributions/MochiPlay-Windows-x64-Native.zip
+          path: |
+            build/distributions/MochiPlay-Windows-x64-Native.zip
+            build/distributions/MochiPlay-Windows-x64-Setup.exe
           if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Android release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: android-release
+          path: ${{ runner.temp }}/release-in/android
+
+      - name: Download Windows release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+          path: ${{ runner.temp }}/release-in/windows
+
+      - name: Prepare versioned release assets
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          OUT="$RUNNER_TEMP/release-assets"
+          mkdir -p "$OUT"
+
+          APK="$(ls "$RUNNER_TEMP"/release-in/android/*.apk | head -n 1)"
+          cp "$APK" "$OUT/MochiPlay-${VER}-android-release.apk"
+          zip -j "$OUT/MochiPlay-${VER}-android-mapping.zip" "$RUNNER_TEMP/release-in/android/mapping.txt"
+
+          cp "$RUNNER_TEMP/release-in/windows/MochiPlay-Windows-x64-Setup.exe" "$OUT/MochiPlay-${VER}-windows-x64-setup.exe"
+          cp "$RUNNER_TEMP/release-in/windows/MochiPlay-Windows-x64-Native.zip" "$OUT/MochiPlay-${VER}-windows-x64.zip"
+
+          ls -lh "$OUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          OUT="$RUNNER_TEMP/release-assets"
+          ARGS=(--title "MochiPlay ${TAG}" --generate-notes)
+          if [[ "$TAG" == *-* ]]; then
+            ARGS+=(--prerelease)
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$OUT"/* --clobber
+          else
+            gh release create "$TAG" "$OUT"/* "${ARGS[@]}"
+          fi
