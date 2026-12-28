@@ -55,40 +55,144 @@ internal class HlsLosslessMaterializer(
     private val inflight = ConcurrentMap<String, CompletableDeferred<AmFile>>()
     private val json = Json { ignoreUnknownKeys = true }
 
-    private data class FpsSegment(
+    internal data class FpsSegment(
         val uri: String,
         val byteRange: HlsByteRange?,
         val keyUri: String,
+        val durationSec: Double = 0.0,
     )
 
-    private data class FpsPlaylist(
+    internal data class FpsPlaylist(
         val initUri: String,
         val initRange: HlsByteRange?,
         val segments: List<FpsSegment>,
+        val targetDurationSec: Int = 6,
     )
 
-    private data class EncSampleEntry(
+    internal data class EncSampleEntry(
         val index: Int, // 1-based
         val originalCodec: String,
         val encryption: InitEncryption,
         val clearEntry: ByteArray,
     )
 
-    private data class ParsedInit(
+    internal data class ParsedInit(
         val clearInit: ByteArray,
         val entries: Map<Int, EncSampleEntry>,
         val trackId: Int,
         val defaults: Map<Int, TrakDefaults>,
     )
 
-    private data class TrakDefaults(
+    internal data class TrakDefaults(
         val defaultSampleDescriptionIndex: Int,
         val defaultSampleDuration: Int,
         val defaultSampleSize: Int,
         val defaultSampleFlags: Int,
     )
 
-    private data class RawKeyMaterial(val keyBytes: ByteArray, val ivBytes: ByteArray)
+    internal data class RawKeyMaterial(val keyBytes: ByteArray, val ivBytes: ByteArray)
+
+    internal data class PreparedHlsStream(
+        val isDolby: Boolean,
+        val isAlac: Boolean,
+        val sampleRate: Int,
+        val bitDepth: Int,
+        val bandwidth: Int,
+        val mediaPlaylistUrl: String,
+        val playlist: FpsPlaylist,
+        val parsedInit: ParsedInit,
+        val keysByUri: Map<String, RawKeyMaterial>,
+    )
+
+    /**
+     * Resolves an enhanced HLS rendition (ALAC Lossless / Hi-Res / Dolby Atmos / Dolby Audio),
+     * downloads only the tiny init segment and acquires its FairPlay key(s) without fetching any
+     * audio segments. Used for instant, bounded-memory loopback streaming and head prefetching.
+     */
+    internal suspend fun prepareStream(
+        client: AmCoreClient,
+        track: Track,
+        variant: AudioVariant?,
+    ): PreparedHlsStream? {
+        if (track.video || track.live) return null
+        val quality = variant?.format?.quality
+        val wantSpatial = variant?.format?.spatial
+        val wantDolby = wantSpatial == Spatial.ATMOS || wantSpatial == Spatial.DOLBY_AUDIO
+        if (!wantDolby && (quality == Quality.EFFICIENT || quality == Quality.HIGH && variant.id != "default")) {
+            return null
+        }
+        val engine = client.fairPlay.engine as? PortedFairPlayEngine ?: return null
+        if (!engine.isConfigured()) return null
+
+        val masterUrl = resolveEnhancedHlsUrl(client, engine, track.id) ?: return null
+        val masterBody = fetchBytes(masterUrl, null).decodeToString()
+        val selectedUri: String
+        val sampleRate: Int
+        val bitDepth: Int
+        val bandwidth: Int
+        if (wantDolby) {
+            val wantAtmos = wantSpatial == Spatial.ATMOS
+            val dolby = selectDolbyFromMaster(masterBody, masterUrl, wantAtmos) ?: return null
+            selectedUri = dolby.uri
+            sampleRate = 48_000
+            bitDepth = 16
+            bandwidth = dolby.bandwidth
+        } else {
+            val selected: AlacCandidate = selectAlacFromMaster(masterBody, masterUrl, quality) ?: return null
+            selectedUri = selected.uri
+            sampleRate = selected.sampleRate.takeIf { it > 0 } ?: 44_100
+            bitDepth = selected.bitDepth.takeIf { it > 0 } ?: 16
+            bandwidth = selected.bandwidth
+        }
+
+        val playlistText = fetchBytes(selectedUri, null).decodeToString()
+        val playlist = parseFpsPlaylist(playlistText, selectedUri)
+        if (playlist.initUri.isBlank() || playlist.segments.isEmpty()) return null
+
+        // Fetch the tiny init segment and FairPlay certificate concurrently.
+        val (initBytes, cert) = coroutineScope {
+            val initDeferred = async { fetchBytes(playlist.initUri, playlist.initRange) }
+            val certDeferred = async { engine.fetchCertificate(client.accountId) }
+            initDeferred.await() to certDeferred.await()
+        }
+        val parsedInit = parseAndClearInit(initBytes)
+        if (parsedInit.entries.isEmpty()) return null
+
+        val keysByUri = LinkedHashMap<String, RawKeyMaterial>()
+        for (seg in playlist.segments) {
+            val kUri = seg.keyUri
+            if (kUri.isBlank() || kUri in keysByUri) continue
+            val desc = ContentKeyDescriptor(keyUri = kUri, adamId = track.id, assetId = track.id)
+            val challenge = engine.createSpcChallenge(desc, cert)
+            val ckc = engine.acquireLicense(desc, challenge, client.accountId, client.storefront)
+            val material = engine.unwrapLicense(desc, ckc, client.accountId, challenge)
+            keysByUri[kUri] = RawKeyMaterial(material.key.keyBytes(), material.key.ivBytes())
+        }
+
+        return PreparedHlsStream(
+            isDolby = wantDolby,
+            isAlac = !wantDolby,
+            sampleRate = sampleRate,
+            bitDepth = bitDepth,
+            bandwidth = bandwidth,
+            mediaPlaylistUrl = selectedUri,
+            playlist = playlist,
+            parsedInit = parsedInit,
+            keysByUri = keysByUri,
+        )
+    }
+
+    /** Downloads and FairPlay-decrypts a single HLS segment on demand. */
+    internal suspend fun fetchAndDecryptSegment(
+        prepared: PreparedHlsStream,
+        index: Int,
+    ): ByteArray {
+        val seg = prepared.playlist.segments[index]
+        val raw = fetchBytes(seg.uri, seg.byteRange)
+        val keyMat = prepared.keysByUri[seg.keyUri]
+            ?: error("hls-alac: missing FairPlay key for ${seg.keyUri}")
+        return decryptAndClearFragment(raw, prepared.parsedInit, keyMat)
+    }
 
     suspend fun materialize(client: AmCoreClient, track: Track, variant: AudioVariant?): AmFile? {
         if (track.video || track.live) return null
@@ -295,18 +399,6 @@ internal class HlsLosslessMaterializer(
             "hls-alac: init segment contains no protected audio sample entries"
         }
 
-        // Download all encrypted fragments in parallel with bounded concurrency.
-        val gate = Semaphore(4)
-        val rawSegments = coroutineScope {
-            playlist.segments.map { seg ->
-                async {
-                    gate.withPermit {
-                        seg to fetchBytes(seg.uri, seg.byteRange)
-                    }
-                }
-            }.awaitAll()
-        }
-
         // Acquire one FairPlay license per distinct skd:// key URI referenced by the track.
         val cert = engine.fetchCertificate(client.accountId)
         val keysByUri = LinkedHashMap<String, RawKeyMaterial>()
@@ -320,24 +412,53 @@ internal class HlsLosslessMaterializer(
             keysByUri[kUri] = RawKeyMaterial(material.key.keyBytes(), material.key.ivBytes())
         }
 
-        // Decrypt every fragment in-place using the sample entry's scheme/IV and its segment's FPS key.
-        val clearFragments = ArrayList<ByteArray>(rawSegments.size)
-        for ((seg, fragBytes) in rawSegments) {
-            val keyMat = keysByUri[seg.keyUri]
-                ?: error("hls-alac: missing FairPlay key for ${seg.keyUri}")
-            clearFragments.add(decryptAndClearFragment(fragBytes, parsedInit, keyMat))
-        }
-
         val parent = dest.absoluteFile.parentFile ?: error("hls-alac: invalid cache path")
         if (!parent.isDirectory() && !parent.mkdirs()) error("hls-alac: cannot create cache dir")
         val temp = AmFile(parent, ".${dest.name}.${amNanoTime()}.part")
         try {
             if (!isDolby && decodeAlacToWav) {
-                val wav = writeAlacFragmentsToWavAmFile(parsedInit.clearInit, clearFragments, temp)
-                require(wav.sampleCount > 0L && wav.dataBytes > 0L) {
-                    "hls-alac: decoded WAV output is invalid (samples=${wav.sampleCount}, bytes=${wav.dataBytes})"
+                // Stream download -> decrypt -> decode one segment at a time directly to disk
+                // so offline downloads never hold the entire track in memory.
+                val dec = dev.mochiplay.applemusic.mp4.AlacFragmentWavDecoder(parsedInit.clearInit)
+                val placeholder = dec.header(0L)
+                AmFileOutputStream(temp).use { out ->
+                    out.write(placeholder, 0, placeholder.size)
+                    for (seg in playlist.segments) {
+                        val raw = fetchBytes(seg.uri, seg.byteRange)
+                        val keyMat = keysByUri[seg.keyUri]
+                            ?: error("hls-alac: missing FairPlay key for ${seg.keyUri}")
+                        val clearFrag = decryptAndClearFragment(raw, parsedInit, keyMat)
+                        dec.decodeFragment(clearFrag) { pcm, len -> out.write(pcm, 0, len) }
+                    }
+                    out.flush()
+                    out.sync()
+                }
+                require(dec.totalSamples > 0L && dec.totalBytes > 0L) {
+                    "hls-alac: decoded WAV output is invalid (samples=${dec.totalSamples}, bytes=${dec.totalBytes})"
+                }
+                require(dec.totalBytes <= 0xFFFF_FFFFL - placeholder.size) {
+                    "hls-alac: output exceeds 4 GiB RIFF limit"
+                }
+                dev.mochiplay.applemusic.internal.platform.AmRandomAccessFile(temp, "rw").use { raf ->
+                    raf.seek(0L)
+                    raf.write(dec.header(dec.totalBytes))
+                    raf.flush()
                 }
             } else {
+                // Download and decrypt fragments in parallel with bounded concurrency.
+                val gate = Semaphore(4)
+                val clearFragments = coroutineScope {
+                    playlist.segments.map { seg ->
+                        async {
+                            gate.withPermit {
+                                val raw = fetchBytes(seg.uri, seg.byteRange)
+                                val keyMat = keysByUri[seg.keyUri]
+                                    ?: error("hls-alac: missing FairPlay key for ${seg.keyUri}")
+                                decryptAndClearFragment(raw, parsedInit, keyMat)
+                            }
+                        }
+                    }.awaitAll()
+                }
                 val muxed = muxProgressive(
                     init = parsedInit.clearInit,
                     fragments = clearFragments,
@@ -366,11 +487,13 @@ internal class HlsLosslessMaterializer(
         }
     }
 
-    private fun parseFpsPlaylist(text: String, baseUrl: String): FpsPlaylist {
+    internal fun parseFpsPlaylist(text: String, baseUrl: String): FpsPlaylist {
         var initUri = ""
         var initRange: HlsByteRange? = null
         var activeFairPlayKey = ""
         var pendingRange: HlsByteRange? = null
+        var pendingDuration = 0.0
+        var targetDuration = 0
         var lastEnd = 0L
         val segments = mutableListOf<FpsSegment>()
 
@@ -378,6 +501,9 @@ internal class HlsLosslessMaterializer(
             val line = rawLine.trim()
             if (line.isEmpty()) continue
             when {
+                line.startsWith("#EXT-X-TARGETDURATION:") -> {
+                    targetDuration = line.removePrefix("#EXT-X-TARGETDURATION:").trim().toIntOrNull() ?: targetDuration
+                }
                 line.startsWith("#EXT-X-MAP:") -> {
                     val attrs = parseAttrs(line.removePrefix("#EXT-X-MAP:"))
                     initUri = resolveUrl(baseUrl, attrs["URI"].orEmpty())
@@ -391,18 +517,25 @@ internal class HlsLosslessMaterializer(
                         activeFairPlayKey = if (method == "NONE") "" else attrs["URI"].orEmpty()
                     }
                 }
+                line.startsWith("#EXTINF:") -> {
+                    val durText = line.removePrefix("#EXTINF:").substringBefore(',').trim()
+                    pendingDuration = durText.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.0
+                }
                 line.startsWith("#EXT-X-BYTERANGE:") -> {
                     pendingRange = parseRange(line.removePrefix("#EXT-X-BYTERANGE:"), lastEnd)
                 }
                 !line.startsWith("#") -> {
                     val br = pendingRange
                     if (br != null) lastEnd = br.offset + br.length
-                    segments.add(FpsSegment(resolveUrl(baseUrl, line), br, activeFairPlayKey))
+                    segments.add(FpsSegment(resolveUrl(baseUrl, line), br, activeFairPlayKey, pendingDuration))
                     pendingRange = null
+                    pendingDuration = 0.0
                 }
             }
         }
-        return FpsPlaylist(initUri, initRange, segments)
+        val maxSegDur = segments.maxOfOrNull { it.durationSec } ?: 0.0
+        val effectiveTarget = maxOf(targetDuration, kotlin.math.ceil(maxSegDur).toInt(), 1)
+        return FpsPlaylist(initUri, initRange, segments, effectiveTarget)
     }
 
     private fun parseAttrs(raw: String): Map<String, String> {
@@ -736,11 +869,11 @@ internal class HlsLosslessMaterializer(
                 removedBytes += trafRemoved
                 val trafParts = keptKids.map { kid ->
                     val raw = frag.copyOfRange(kid.start, kid.end)
-                    if (kid.type == "trun" && trafRemoved > 0) {
+                    if (kid.type == "trun" && removedBytes > 0) {
                         val trunFlags = raw.i32(8) and 0xFFFFFF
                         if (trunFlags and 0x01 != 0) {
                             val origOffset = raw.i32(16)
-                            raw.put32(16, origOffset - trafRemoved)
+                            raw.put32(16, origOffset - removedBytes)
                         }
                     }
                     raw

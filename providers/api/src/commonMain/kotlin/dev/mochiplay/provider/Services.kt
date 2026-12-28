@@ -46,6 +46,10 @@ data class SignInPrompt(
     val label: String,
     val message: String = "",
     val secret: Boolean = false,
+    /** Alternative to submitting this code, available only while this prompt is active. */
+    val requestSms: (() -> Unit)? = null,
+    /** When present, submit the selected zero-based index instead of free text. */
+    val choices: List<String> = emptyList(),
 )
 
 /** Observable state of one interactive sign-in attempt. */

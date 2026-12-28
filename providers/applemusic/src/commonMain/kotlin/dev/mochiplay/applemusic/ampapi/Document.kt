@@ -76,6 +76,12 @@ class Resource(val raw: JsonObject, private val document: Document = Document(em
     val albumId get() = album?.id.orEmpty()
     val discNumber get() = attributes.str("discNumber").toIntOrNull() ?: 1
     val trackNumber get() = attributes.str("trackNumber").toIntOrNull() ?: 0
+    internal val workCredits: Map<String, String> get() = buildMap {
+        attributes.str("composerName").trim().takeIf { it.isNotEmpty() }?.let { put("composer", it) }
+        attributes.str("workName").trim().takeIf { it.isNotEmpty() }?.let { put("work", it) }
+        attributes.str("movementName").trim().takeIf { it.isNotEmpty() }?.let { put("movement", it) }
+        attributes.str("movementNumber").toIntOrNull()?.takeIf { it > 0 }?.let { put("movementNumber", it.toString()) }
+    }
     val hasLyrics get() = attributes.str("hasLyrics") == "true" || attributes.str("hasTimeSyncedLyrics") == "true"
     val plainLyricsOnly get() = hasLyrics && attributes.str("hasTimeSyncedLyrics") == "false"
     internal fun withAttributes(attrs: JsonObject) = Resource(JsonObject(raw + ("attributes" to attrs)), document)

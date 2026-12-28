@@ -623,7 +623,10 @@ class WindowsGrandSlamClient(
             val pm = asStringMap(item) ?: throw WindowsAuthException("auth: malformed trusted phone number")
             val id = gsaIntField(pm, "id")
             if (id == null || id <= 0) throw WindowsAuthException("auth: invalid trusted phone identifier")
-            choices.add(TrustedPhoneNumber(id, WindowsSupport.stringField(pm, "numberWithDialCode")))
+            val number = WindowsSupport.stringField(pm, "numberWithDialCode").ifBlank {
+                WindowsSupport.stringField(pm, "obfuscatedNumber")
+            }
+            choices.add(TrustedPhoneNumber(id, number))
         }
         val phoneId: Int
         val select = opts.selectPhone

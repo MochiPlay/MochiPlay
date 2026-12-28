@@ -103,6 +103,14 @@ interface CatalogService {
 interface PlaybackService {
     val session: PlaybackSession? get() = null
     suspend fun resolve(track: Track, variant: AudioVariant?): PlayTarget
+    /**
+     * Optionally prepares the next deterministically known track (metadata, license, and only a
+     * bounded opening portion) so switching or crossfading starts immediately without buffering the
+     * whole track in memory.
+     */
+    suspend fun preload(track: Track, variant: AudioVariant?) {}
+    /** Releases temporary stream/prefetch state for tracks not listed in [keepTrackIds]. */
+    fun releasePrefetch(keepTrackIds: Set<String> = emptySet()) {}
 }
 fun interface LyricsService {
     suspend fun read(track: Track): LyricsData?

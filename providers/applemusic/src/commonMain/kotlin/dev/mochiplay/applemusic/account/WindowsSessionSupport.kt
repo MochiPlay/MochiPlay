@@ -145,7 +145,7 @@ interface WindowsAdiProfile {
 class WindowsVerificationOptions(
     val method: String = "",
     val phoneNumberId: Int = 0,
-    val selectPhone: ((List<TrustedPhoneNumber>) -> Int)? = null,
+    val selectPhone: (suspend (List<TrustedPhoneNumber>) -> Int)? = null,
 )
 
 /** Go `windowsPETLoginOptions` (nowMsFn returns epoch milliseconds; null means system clock). */

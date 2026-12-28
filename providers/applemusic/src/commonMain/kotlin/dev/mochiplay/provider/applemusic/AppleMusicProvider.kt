@@ -31,11 +31,9 @@ import dev.mochiplay.applemusic.account.WindowsSessionBundle
 import dev.mochiplay.applemusic.account.WindowsStoreClientOptions
 import dev.mochiplay.applemusic.account.WindowsStoreRuntime
 import dev.mochiplay.applemusic.account.WindowsStoreSession
-import dev.mochiplay.applemusic.account.WindowsVerificationOptions
 import dev.mochiplay.applemusic.account.isLegacyWindowsUserAgent
 import dev.mochiplay.applemusic.account.regionFromStorefront
 import dev.mochiplay.applemusic.account.toStoreSession
-import dev.mochiplay.applemusic.account.windowsVerifyAutomatic
 import dev.mochiplay.applemusic.amcore.AmCoreClient
 import dev.mochiplay.applemusic.amcore.AmCoreManager
 import dev.mochiplay.applemusic.amcore.storeBackedAmCoreClient
@@ -182,6 +180,9 @@ class AppleMusicProvider(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val vault = AppleAccountVault(AmFile(filesDir, "applemusic/vault"))
     private val clearMedia = ClearMediaCache(http, AmFile(filesDir, "applemusic/clear-cache"))
+    private val streamServer = AppleMusicStreamServer(http, loopbackServer, AmFile(filesDir, "applemusic/clear-cache"))
+    private val previewEntriesLock = dev.mochiplay.applemusic.internal.platform.AmLock()
+    private val previewEntries = LinkedHashMap<String, String>()
     private val developerTokens = DeveloperTokenCache { scrapeWebDeveloperToken(http) }
     private val accountsLock = Mutex()
     @Volatile private var accountsLoaded = false
@@ -467,7 +468,7 @@ class AppleMusicProvider(
     internal suspend fun completeInteractiveSignIn(
         email: String,
         password: String,
-        twoFactorFn: suspend () -> String,
+        verification: AppleVerification,
     ): StoredAppleAccount = withContext(SignInRateLimitRetry()) {
         signInLog.fine("stage=prepare")
         ensureAccountsLoaded()
@@ -502,19 +503,9 @@ class AppleMusicProvider(
                 loginKit.provisionStore(http, identity, DEFAULT_STOREFRONT)
             }
             signInLog.fine("stage=authenticate")
-            bundle = loginKit.establish(
-                http,
-                EstablishWindowsSessionOptions(
-                    storeProfile = storeProfile,
-                    email = email,
-                    password = password,
-                    twoFactorFn = twoFactorFn,
-                    verification = WindowsVerificationOptions(
-                        method = windowsVerifyAutomatic,
-                        selectPhone = { phones -> phones.first().id },
-                    ),
-                    triggerPushWhenMissingCallback = true,
-                ),
+            bundle = loginKit.establishInteractive(
+                http, EstablishWindowsSessionOptions(storeProfile = storeProfile, email = email, password = password),
+                verification, existing?.windowsProfile,
             )
             // Cache the authenticated Store session before music_access so a failed token
             // exchange can retry without forcing password and 2FA verification again.
@@ -1037,6 +1028,7 @@ class AppleMusicProvider(
                     drmReady = client.fairPlay.isReady,
                     disc = res.discNumber.coerceAtLeast(1),
                     number = res.trackNumber.coerceAtLeast(1),
+                    credits = res.workCredits,
                     hasLyricsOverride = hasLyrics,
                 )
                 if (previewUrl.isNotBlank()) previewCache[song.catalogId] = previewUrl
@@ -1205,6 +1197,7 @@ class AppleMusicProvider(
                 kind = existing.ref.kind,
                 disc = res.discNumber.takeIf { it > 0 } ?: existing.disc,
                 number = res.trackNumber.takeIf { it > 0 } ?: existing.number,
+                credits = existing.credits + res.workCredits,
                 hasLyricsOverride = hasLyrics,
             )
             tracksById[res.id] = enriched
@@ -1373,11 +1366,21 @@ class AppleMusicProvider(
                     "Authorized FairPlay / DRM runtime is not configured on this host",
                 )
             }
-            // The ported FairPlay/Classic pipeline decrypts the protected Classic asset into an
-            // app-private clear M4A and hands that file to the host player (MPV / ExoPlayer),
-            // which is the only kind of target both platform players accept.
-            val clear = clearMedia.materialize(client, track, variant)
-            return PlayTarget.File(amFileToUri(clear))
+            // Stream protected HLS/Classic assets lazily through LoopbackStreamServer so playback
+            // starts immediately without downloading or holding the entire song in memory.
+            val streamUri = streamServer.resolve(client, track, variant)
+            return PlayTarget.File(streamUri)
+        }
+
+        override suspend fun preload(track: Track, variant: AudioVariant?) {
+            ensureAccountsLoaded()
+            val client = manager.activeClient() ?: return
+            if (!client.fairPlay.isReady || track.video || track.live) return
+            streamServer.preload(client, track, variant)
+        }
+
+        override fun releasePrefetch(keepTrackIds: Set<String>) {
+            streamServer.releasePrefetch(keepTrackIds)
         }
     }
 
@@ -1440,9 +1443,7 @@ class AppleMusicProvider(
 
         override val supportsInteractiveSignIn: Boolean get() = true
 
-        override suspend fun signIn(): SignInSession = AppleSignInSession { email, password, twoFactor ->
-            this@AppleMusicProvider.completeInteractiveSignIn(email, password, twoFactor)
-        }
+        override suspend fun signIn(): SignInSession = AppleSignInSession(this@AppleMusicProvider::completeInteractiveSignIn)
 
         override suspend fun perform(action: Action, value: String) {
             ensureAccountsLoaded()
@@ -1472,6 +1473,7 @@ class AppleMusicProvider(
         if (live != null) {
             runCatching { manager.removeAccount(id) }
             live.client.close()
+            runCatching { streamServer.clearAccount(id) }
             runCatching { clearMedia.clearAccount(id) }
             runCatching { accountStateDir(id).deleteRecursively() }
         } else {
@@ -1517,8 +1519,21 @@ class AppleMusicProvider(
         )
 
     private fun registerLoopbackProxy(trackId: String, remoteUrl: String): PlayTarget.File {
+        val entryId = "preview-$trackId"
+        val evicted = dev.mochiplay.applemusic.internal.platform.amSynchronized(previewEntriesLock) {
+            previewEntries.remove(entryId)
+            previewEntries[entryId] = remoteUrl
+            buildList {
+                while (previewEntries.size > 3) {
+                    val eldest = previewEntries.keys.firstOrNull() ?: break
+                    previewEntries.remove(eldest)
+                    add(eldest)
+                }
+            }
+        }
+        evicted.forEach(loopbackServer::unregister)
         val uri = loopbackServer.register(
-            HelperStreamEntry(id = "preview-$trackId", contentType = "audio/mp4") { start, end ->
+            HelperStreamEntry(id = entryId, contentType = "audio/mp4") { start, end ->
                 val reqHeaders = if (start > 0L || end != null) {
                     val range = if (end != null) "bytes=$start-$end" else "bytes=$start-"
                     mapOf("Range" to range)
@@ -1526,7 +1541,7 @@ class AppleMusicProvider(
                     emptyMap()
                 }
                 val resp = kotlinx.coroutines.runBlocking {
-                    http.execute(
+                    http.executeStream(
                         AmRequest(
                             method = "GET",
                             url = remoteUrl,
@@ -1534,13 +1549,26 @@ class AppleMusicProvider(
                         ),
                     )
                 }
-                val bodyBytes = resp.body
-                val contentLength = resp.header("Content-Length")?.toLongOrNull() ?: bodyBytes.size.toLong()
+                val contentLength = resp.header("Content-Length")?.toLongOrNull() ?: -1L
                 val contentRange = resp.header("Content-Range")
                 val contentType = resp.header("Content-Type") ?: "audio/mp4"
+                val chunkReader = resp.readChunk
+                val stream: AmInputStream = if (chunkReader != null) {
+                    object : AmInputStream() {
+                        private val one = ByteArray(1)
+                        override fun read(): Int = if (read(one, 0, 1) <= 0) -1 else one[0].toInt() and 0xFF
+                        override fun read(b: ByteArray, off: Int, len: Int): Int =
+                            if (len <= 0) 0 else chunkReader(b, off, len)
+                        override fun close() = resp.close()
+                    }
+                } else {
+                    val bodyBytes = resp.body
+                    resp.close()
+                    AmByteArrayInputStream(bodyBytes)
+                }
                 HelperStreamBody(
-                    input = AmByteArrayInputStream(bodyBytes),
-                    contentLength = contentLength,
+                    input = stream,
+                    contentLength = if (contentLength >= 0L) contentLength else if (chunkReader == null) resp.body.size.toLong() else -1L,
                     statusCode = resp.statusCode,
                     contentRange = contentRange,
                     contentType = contentType,
@@ -1577,7 +1605,9 @@ class AppleMusicProvider(
     }
 
     override suspend fun disconnect() {
+        streamServer.close()
         loopbackServer.close()
+        dev.mochiplay.applemusic.internal.platform.amSynchronized(previewEntriesLock) { previewEntries.clear() }
         for (live in liveAccounts.values) {
             runCatching { live.client.close() }
         }
@@ -1619,6 +1649,7 @@ class AppleMusicProvider(
             Action.REORDER_QUEUE,
             Action.REPEAT,
             Action.SHUFFLE,
+            Action.CROSSFADE,
             Action.LYRICS,
             Action.SYNC_LYRICS,
             Action.TRANSLATION,
@@ -1657,6 +1688,7 @@ class AppleMusicProvider(
             }
             if (!drmReady) {
                 put(Action.PLAY, Availability(Reason.SUBSCRIPTION, "Authorized DRM runtime not configured"))
+                put(Action.CROSSFADE, Availability(Reason.SUBSCRIPTION, "Authorized DRM runtime not configured"))
                 put(Action.DOWNLOAD, Availability(Reason.SUBSCRIPTION, "Authorized DRM runtime not configured"))
                 put(Action.DOWNLOAD_QUALITY, Availability(Reason.SUBSCRIPTION, "Authorized DRM runtime not configured"))
                 put(Action.OFFLINE_PLAY, Availability(Reason.SUBSCRIPTION, "Authorized DRM runtime not configured"))
@@ -1729,6 +1761,7 @@ class AppleMusicProvider(
             kind = kind,
             disc = resource?.discNumber?.takeIf { it > 0 } ?: 1,
             number = resource?.trackNumber?.takeIf { it > 0 } ?: 1,
+            credits = resource?.workCredits.orEmpty(),
             hasLyricsOverride = hasLyrics,
         )
     }
@@ -1752,6 +1785,7 @@ class AppleMusicProvider(
             kind = kind,
             disc = discNumber.coerceAtLeast(1),
             number = trackNumber.coerceAtLeast(1),
+            credits = workCredits,
             hasLyricsOverride = null,
         )
     }
@@ -1764,6 +1798,7 @@ class AppleMusicProvider(
         disc: Int = 1,
         number: Int = 1,
         hasLyricsOverride: Boolean? = null,
+        credits: Map<String, String> = emptyMap(),
     ): Track {
         val quality = when {
             hints.hiResLossless == true -> Quality.HI_RES
@@ -1844,6 +1879,7 @@ class AppleMusicProvider(
             disc = disc,
             number = number,
             hasLyrics = hasLyricsOverride ?: hasLyrics.takeIf { it },
+            credits = credits,
             preview = !drmReady && kind == Kind.SONG && previewUrl.isNotBlank(),
         )
     }

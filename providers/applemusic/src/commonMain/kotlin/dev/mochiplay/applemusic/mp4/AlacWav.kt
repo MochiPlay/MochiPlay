@@ -81,46 +81,50 @@ private fun buildWavHeader(
 }
 
 /**
- * Decodes clear ALAC fMP4 fragments straight into a bit-exact RIFF/WAVE PCM stream.
- * Used on Android devices whose MediaCodec lacks an `audio/alac` decoder, since Media3/ExoPlayer
- * includes built-in `WavExtractor` support for 8/16/24/32-bit PCM on all API levels.
+ * Incremental ALAC-to-PCM decoder bound to a single clear fMP4 init segment.
+ * Used both for streaming WAV loopback playback on Android devices lacking native `audio/alac`
+ * and for bounded-memory offline WAV writes.
  */
-fun writeAlacFragmentsAsWav(
-    init: ByteArray,
-    fragments: List<ByteArray>,
-    write: (ByteArray, Int) -> Unit,
-    patchHeader: (header: ByteArray) -> Unit,
-): AlacWavInfo {
-    val movie = movie(init)
-    val track = requireNotNull(movie.tracks("soun").firstOrNull()) { "mp4: no audio track" }
-    val entry = requireNotNull(track.table()?.child("stsd")?.children()?.firstOrNull()) {
+class AlacFragmentWavDecoder(init: ByteArray) {
+    private val movie = movie(init)
+    private val track = requireNotNull(movie.tracks("soun").firstOrNull()) { "mp4: no audio track" }
+    private val entry = requireNotNull(track.table()?.child("stsd")?.children()?.firstOrNull()) {
         "mp4: no audio sample entry"
     }
-    require(entry.type == "alac") { "mp4: expected ALAC audio entry, got ${entry.type}" }
-    val cookie = entry.child("alac") ?: entry.path("wave", "alac")
-    val params = parseAlacMagicCookie(requireNotNull(cookie) { "mp4: missing ALAC configuration" }.raw())
+    private val params = run {
+        require(entry.type == "alac") { "mp4: expected ALAC audio entry, got ${entry.type}" }
+        val cookie = entry.child("alac") ?: entry.path("wave", "alac")
+        parseAlacMagicCookie(requireNotNull(cookie) { "mp4: missing ALAC configuration" }.raw())
+    }
 
-    val containerBits = when (params.sampleSize) {
+    val sampleRate: Int = params.sampleRate
+    val bitDepth: Int = params.sampleSize
+    val channels: Int = params.channels
+    val containerBits: Int = when (params.sampleSize) {
         8 -> 8
         16 -> 16
         20, 24 -> 24
         32 -> 32
         else -> throw IllegalArgumentException("Unsupported ALAC bit depth for WAV output: ${params.sampleSize}")
     }
-    val bytesPerSample = containerBits / 8
-    val extensible = params.channels > 2 || params.sampleSize == 20
-    val placeholder = buildWavHeader(params.sampleRate, params.channels, containerBits, params.sampleSize, 0L, extensible)
-    write(placeholder, placeholder.size)
+    val bytesPerSample: Int = containerBits / 8
+    val extensible: Boolean = params.channels > 2 || params.sampleSize == 20
+    private val sampleShift: Int = if (params.sampleSize == 20) 4 else 0
+    private val decoder = AlacDecoder(params)
+    var totalSamples: Long = 0L
+        private set
+    var totalBytes: Long = 0L
+        private set
 
-    val decoder = AlacDecoder(params)
-    val channels = params.channels
-    val sampleShift = if (params.sampleSize == 20) 4 else 0
-    var buffer = ByteArray(params.maxSamplesPerFrame * channels * bytesPerSample)
-    var totalSamples = 0L
-    var totalBytes = 0L
+    fun header(dataBytes: Long = 0L): ByteArray =
+        buildWavHeader(sampleRate, channels, containerBits, bitDepth, dataBytes, extensible)
 
-    for (fragment in fragments) {
+    fun streamingHeader(): ByteArray =
+        buildWavHeader(sampleRate, channels, containerBits, bitDepth, 0xFFFF_FFFFL - header(0L).size, extensible)
+
+    fun decodeFragment(fragment: ByteArray, write: (ByteArray, Int) -> Unit) {
         val batch = readTrackSamples(fragment, track)
+        var buffer = ByteArray(params.maxSamplesPerFrame * channels * bytesPerSample)
         for (sample in batch) {
             val packet = fragment.copyOfRange(sample.offset, sample.offset + sample.size)
             val pcm = decoder.decodePacket(packet)
@@ -165,17 +169,35 @@ fun writeAlacFragmentsAsWav(
             totalBytes += needed
         }
     }
+}
 
-    require(totalSamples > 0L && totalBytes > 0L) { "alac-wav: decoded zero audio frames" }
-    require(totalBytes <= 0xFFFF_FFFFL - placeholder.size) { "alac-wav: output exceeds 4 GiB RIFF limit" }
-    val finalHeader = buildWavHeader(params.sampleRate, params.channels, containerBits, params.sampleSize, totalBytes, extensible)
+/**
+ * Decodes clear ALAC fMP4 fragments straight into a bit-exact RIFF/WAVE PCM stream.
+ * Used on Android devices whose MediaCodec lacks an `audio/alac` decoder, since Media3/ExoPlayer
+ * includes built-in `WavExtractor` support for 8/16/24/32-bit PCM on all API levels.
+ */
+fun writeAlacFragmentsAsWav(
+    init: ByteArray,
+    fragments: List<ByteArray>,
+    write: (ByteArray, Int) -> Unit,
+    patchHeader: (header: ByteArray) -> Unit,
+): AlacWavInfo {
+    val dec = AlacFragmentWavDecoder(init)
+    val placeholder = dec.header(0L)
+    write(placeholder, placeholder.size)
+    for (fragment in fragments) {
+        dec.decodeFragment(fragment, write)
+    }
+    require(dec.totalSamples > 0L && dec.totalBytes > 0L) { "alac-wav: decoded zero audio frames" }
+    require(dec.totalBytes <= 0xFFFF_FFFFL - placeholder.size) { "alac-wav: output exceeds 4 GiB RIFF limit" }
+    val finalHeader = dec.header(dec.totalBytes)
     patchHeader(finalHeader)
     return AlacWavInfo(
-        sampleRate = params.sampleRate,
-        bitDepth = params.sampleSize,
-        channels = params.channels,
-        sampleCount = totalSamples,
-        dataBytes = totalBytes,
+        sampleRate = dec.sampleRate,
+        bitDepth = dec.bitDepth,
+        channels = dec.channels,
+        sampleCount = dec.totalSamples,
+        dataBytes = dec.totalBytes,
         headerSize = placeholder.size,
     )
 }

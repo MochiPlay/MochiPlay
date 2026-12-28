@@ -42,6 +42,7 @@ data class Item(
     val versionHash: String = "", val canEdit: Boolean = false, val canDelete: Boolean = false,
     val hasCatalog: Boolean = false, val uploaded: Boolean = false, val isVideo: Boolean = false,
     val positionUuid: String = "",
+    val workCredits: Map<String, String> = emptyMap(),
 )
 
 data class Page(val items: List<Item> = emptyList(), val total: Int = 0, val next: String = "") {
@@ -135,6 +136,7 @@ fun itemFromResource(resource: Resource): Item = with(resource) {
         a.str("dateAdded"), a.str("lastModifiedDate"), play.str("versionHash"), a.str("canEdit") == "true",
         a.str("canDelete") == "true", a.str("hasCatalog") == "true", isUploadedLibrarySong, isMusicVideo,
         raw.obj("meta").obj("libraryPin").str("positionUUID"),
+        workCredits = catalog?.workCredits.orEmpty() + workCredits,
     )
 }
 

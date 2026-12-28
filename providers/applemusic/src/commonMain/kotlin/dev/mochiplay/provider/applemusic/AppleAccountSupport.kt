@@ -15,9 +15,13 @@ import dev.mochiplay.applemusic.account.AdiWindowsProfile
 import dev.mochiplay.applemusic.account.DEFAULT_STOREFRONT
 import dev.mochiplay.applemusic.account.DeviceProfile
 import dev.mochiplay.applemusic.account.EstablishWindowsSessionOptions
+import dev.mochiplay.applemusic.account.TrustedPhoneNumber
 import dev.mochiplay.applemusic.account.WindowsSessionBundle
 import dev.mochiplay.applemusic.account.WindowsAuthException
+import dev.mochiplay.applemusic.account.WindowsVerificationOptions
 import dev.mochiplay.applemusic.account.establishStoreSession
+import dev.mochiplay.applemusic.account.establishWindowsSession
+import dev.mochiplay.applemusic.account.windowsVerifySMS
 import dev.mochiplay.applemusic.account.provisionStoreDevice
 import dev.mochiplay.applemusic.fairplay.DeviceIdentity
 import dev.mochiplay.applemusic.internal.http.AmHttpClient
@@ -56,7 +60,54 @@ internal class AppleLoginKit(
         { http, options -> establishStoreSession(http, options) },
     val acquireTokens: suspend (WindowsSessionBundle) -> AMPTokens =
         { bundle -> bundle.storeClient.acquireAmpTokens(bundle.storeSession) },
-)
+    val establishSms: suspend (AmHttpClient, EstablishWindowsSessionOptions) -> WindowsSessionBundle =
+        { http, options -> establishWindowsSession(http, options) },
+) {
+    suspend fun establishInteractive(
+        http: AmHttpClient,
+        options: EstablishWindowsSessionOptions,
+        verification: AppleVerification,
+        savedProfile: DeviceProfile?,
+    ): WindowsSessionBundle {
+        // Store direct login accepts a code but cannot choose its delivery channel.
+        // Leave that challenge only after the user explicitly requests SMS.
+        return try {
+            establish(http, options.copy(twoFactorFn = verification))
+        } catch (_: SwitchToSms) {
+            establishSms(http, options.copy(
+                windowsProfile = savedProfile?.let { AdiWindowsProfile.fromDeviceProfile(it) },
+                twoFactorFn = verification::smsCode,
+                verification = WindowsVerificationOptions(method = windowsVerifySMS, selectPhone = verification::selectPhone),
+            ))
+        }
+    }
+}
+
+private class SwitchToSms : Exception()
+
+class AppleVerification internal constructor(
+    private val ask: suspend (SignInPrompt, Boolean) -> String,
+) : suspend () -> String {
+    override suspend fun invoke(): String = ask(
+        SignInPrompt("code", "Verification code", "Enter the verification code sent to your trusted devices or phone."), true,
+    ).trim()
+
+    internal suspend fun smsCode(): String = ask(
+        SignInPrompt("sms_code", "Verification code", "Enter the 6-digit code Apple sent by text."), false,
+    ).trim()
+
+    internal suspend fun selectPhone(phones: List<TrustedPhoneNumber>): Int {
+        if (phones.size == 1) return phones.single().id
+        val labels = phones.mapIndexed { index, phone ->
+            val suffix = phone.number.filter { it.isDigit() }.takeLast(4)
+            "${index + 1}.  •••• $suffix"
+        }
+        val choice = ask(SignInPrompt(
+            id = "sms_phone", label = "Phone number", message = "Choose a trusted phone number.", choices = labels,
+        ), false)
+        return phones[choice.toInt()].id
+    }
+}
 
 @Serializable
 data class StoredCookie(
@@ -272,7 +323,7 @@ internal fun signInFailureSummary(error: Throwable): String {
  * exposed through [state]; answers are handed straight to the login coroutine and never stored.
  */
 class AppleSignInSession(
-    private val performSignIn: suspend (email: String, password: String, twoFactor: suspend () -> String) -> StoredAppleAccount,
+    private val performSignIn: suspend (email: String, password: String, verification: AppleVerification) -> StoredAppleAccount,
 ) : SignInSession {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _state = MutableStateFlow<SignInState>(SignInState.Working())
@@ -286,13 +337,17 @@ class AppleSignInSession(
         scope.launch(start = CoroutineStart.UNDISPATCHED) { runSignIn() }
     }
 
-    private suspend fun ask(prompt: SignInPrompt): String {
+    private suspend fun ask(prompt: SignInPrompt, allowSms: Boolean = false): String {
         val gate = CompletableDeferred<String>()
         amSynchronized(lock) {
             if (finished) throw CancellationException("sign-in cancelled")
             pending = gate
             signInLog.fine("event=prompt field=${prompt.id}")
-            _state.value = SignInState.Prompt(prompt)
+            val step = if (!allowSms) prompt else prompt.copy(requestSms = {
+                val current = takePending(gate)
+                current?.completeExceptionally(SwitchToSms())
+            })
+            _state.value = SignInState.Prompt(step)
         }
         try {
             return gate.await()
@@ -301,14 +356,17 @@ class AppleSignInSession(
         }
     }
 
-    override suspend fun submit(value: String) {
-        val gate = amSynchronized(lock) {
-            val current = pending ?: return
+    private fun takePending(expected: CompletableDeferred<String>? = null): CompletableDeferred<String>? =
+        amSynchronized(lock) {
+            val current = pending ?: return null
+            if (expected != null && current !== expected) return null
             pending = null
             _state.value = SignInState.Working()
             current
         }
-        gate.complete(value)
+
+    override suspend fun submit(value: String) {
+        takePending()?.complete(value)
     }
 
     private suspend fun runSignIn() {
@@ -331,17 +389,7 @@ class AppleSignInSession(
             )
             if (password.isBlank()) throw IllegalArgumentException("Enter your Apple ID password.")
             signInLog.fine("event=submitted")
-            val record = performSignIn(email, password) {
-                val code = ask(
-                    SignInPrompt(
-                        id = "code",
-                        label = "Verification code",
-                        message = "Enter the verification code sent to your trusted devices or phone.",
-                    ),
-                ).trim()
-                signInLog.fine("event=verification_submitted")
-                code
-            }
+            val record = performSignIn(email, password, AppleVerification(::ask))
             finish(SignInState.Completed(record.accountId, record.displayName))
         } catch (e: CancellationException) {
             finish(SignInState.Cancelled)
