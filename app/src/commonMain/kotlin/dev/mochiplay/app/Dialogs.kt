@@ -11,6 +11,7 @@ import androidx.compose.ui.unit.dp
 import dev.mochiplay.app.lists.ListDialog
 import dev.mochiplay.app.player.QualityDialog
 import dev.mochiplay.app.player.summaryLine
+import dev.mochiplay.app.player.OutputPathRows
 import dev.mochiplay.i18n.*
 import dev.mochiplay.provider.*
 import kotlinx.collections.immutable.persistentListOf
@@ -62,7 +63,7 @@ private fun AppSheet(store: AppStore, requested: DialogId?) {
         // Mochi measures to the tallest detent. A pinned footer needs to fit the starting one.
         when {
             singleEdition -> rememberMochiSheetState(detents = listOf(MochiSheetDetent.Medium))
-            mode == DialogId.SLEEP || mode == DialogId.OUTPUT -> rememberMochiSheetState()
+            mode == DialogId.SLEEP -> rememberMochiSheetState()
             else -> rememberMochiSheetState(detents = listOf(MochiSheetDetent.Large))
         }
     }
@@ -77,7 +78,7 @@ private fun AppSheet(store: AppStore, requested: DialogId?) {
         centeredMaxWidth = if (mode == DialogId.DOWNLOAD) 520.dp else 448.dp,
         centeredMaxHeight = when (mode) {
             DialogId.SLEEP -> 496.dp
-            DialogId.OUTPUT -> 344.dp
+            DialogId.OUTPUT -> 680.dp
             DialogId.DOWNLOAD -> if (singleEdition) 360.dp else MochiSheetDefaults.CenteredMaxHeight
             else -> MochiSheetDefaults.CenteredMaxHeight
         },
@@ -208,16 +209,23 @@ private fun ImportDialog(store: AppStore) {
         actions = actions.toImmutableList(), title = text(Res.string.dialogs_import), message = message)
 }
 
+internal fun PlaybackState.outputPathLabel(): String? = listOfNotNull(outputBackend, outputExclusive?.let {
+    text(if (it) Res.string.output_exclusive else Res.string.output_shared)
+}).joinToString(" · ").ifBlank { null }
+
 @Composable
 private fun ColumnScope.OutputDialog(store: AppStore) {
     val track = store.current
     val cast = store.status(Action.CAST, track)
     val system = store.platform.canSelectOutput
     val route = store.playback.route?.takeIf(String::isNotBlank) ?: text(Res.string.dialogs_device)
+    val modes = store.outputModes
+    val state = store.playback
+    val backend = state.outputPathLabel()
     DialogPanel(text(Res.string.dialogs_output), { store.dialog = null }) {
         if (track != null && cast.enabled) {
             MochiListSection(Modifier.selectableGroup(), footer = text(Res.string.dialogs_simulation), animateHeight = false) {
-                MochiListRow(route, subtitle = store.playback.output?.summaryLine(), checked = !store.sharingOutput,
+                MochiListRow(route, subtitle = backend, checked = !store.sharingOutput,
                     selected = !store.sharingOutput, role = Role.RadioButton,
                     leading = { Glyph("headset", tint = LocalContentColor.current) }, onClick = { store.sharingOutput = false })
                 MochiListRow(text(Res.string.dialogs_speaker), checked = store.sharingOutput,
@@ -229,8 +237,16 @@ private fun ColumnScope.OutputDialog(store: AppStore) {
         } else {
             val reason = if (Action.CAST in store.source.capabilities.actions && !cast.enabled)
                 cast.message.ifBlank { text(Res.string.dialogs_cast_restricted) } else null
-            MochiListSection(footer = reason, animateHeight = false) { MochiListRow(route, subtitle = store.playback.output?.summaryLine()) }
+            MochiListSection(footer = reason, animateHeight = false) { MochiListRow(route, subtitle = backend) }
         }
+        if (!store.sharingOutput && track != null) {
+            MochiListSection(footer = if (state.output != null) text(Res.string.output_boundary) else null, animateHeight = false) {
+                MochiListRow(text(Res.string.player_quality_section_stream),
+                    subtitle = state.format?.summaryLine() ?: text(Res.string.player_spec_not_reported))
+                OutputPathRows(state.format, state.output, state.outputFloat, state.error, state.decoded, state.decodedFloat)
+            }
+        }
+        if (!store.sharingOutput && modes.isNotEmpty()) OutputModePicker(store, modes)
         if (system) MochiListSection(animateHeight = false) {
             DialogAction(text(Res.string.dialogs_output_system), "options") {
                 store.sharingOutput = false
@@ -239,6 +255,39 @@ private fun ColumnScope.OutputDialog(store: AppStore) {
             }
         }
     }
+}
+
+@Composable
+private fun OutputModePicker(store: AppStore, modes: List<OutputMode>) {
+    var confirm by remember { mutableStateOf(false) }
+    val note = when (store.outputMode) {
+        OutputMode.STANDARD -> null
+        OutputMode.HIFI -> text(Res.string.output_hifi_note)
+        OutputMode.EXCLUSIVE -> text(Res.string.output_exclusive_note)
+    }
+    MochiListSection(footer = note, animateHeight = false) {
+        PreferenceMenu(text(Res.string.output_mode), store.outputMode, modes.associateWith { mode ->
+            text(when (mode) {
+                OutputMode.STANDARD -> Res.string.output_standard
+                OutputMode.HIFI -> Res.string.output_hifi
+                OutputMode.EXCLUSIVE -> Res.string.output_exclusive
+            })
+        }) { mode ->
+            if (mode == OutputMode.EXCLUSIVE) confirm = true else store.selectOutputMode(mode)
+        }
+    }
+    val ready = store.playback.volume == 1f
+    MochiConfirmationDialog(
+        visible = confirm, onDismissRequest = { confirm = false },
+        title = text(Res.string.output_exclusive_confirm),
+        message = text(if (ready) Res.string.output_exclusive_note else Res.string.output_volume_required),
+        actions = buildList {
+            if (ready) add(MochiDialogAction(text(Res.string.output_exclusive_confirm), MochiDialogActionRole.Primary) {
+                store.selectOutputMode(OutputMode.EXCLUSIVE)
+            })
+            add(MochiDialogAction(text(Res.string.player_cancel), MochiDialogActionRole.Cancel))
+        }.toImmutableList()
+    )
 }
 
 @Composable

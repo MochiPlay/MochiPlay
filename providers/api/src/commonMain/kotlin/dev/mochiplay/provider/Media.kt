@@ -51,18 +51,25 @@ enum class Spatial(private val title: StringResource) {
 
 /** Local to a playback adapter; never persist ephemeral URLs in library records. */
 sealed interface PlayTarget {
-    data class File(val uri: String) : PlayTarget
+    /** Format declared by the resolved rendition, not necessarily the catalog default. */
+    data class File(val uri: String, val streamFormat: AudioFormat? = null) : PlayTarget
     data class Managed(val id: String) : PlayTarget
 }
 
+enum class OutputMode { STANDARD, HIFI, EXCLUSIVE }
+
 data class PlayRequest(val track: Track, val target: PlayTarget, val variant: AudioVariant?,
-    val startMs: Long = 0L, val autoplay: Boolean = true)
+    val startMs: Long = 0L, val autoplay: Boolean = true, val outputMode: OutputMode = OutputMode.HIFI)
 
 data class PlaybackState(
     val ref: MediaRef? = null, val positionMs: Long = 0, val durationMs: Long = 0,
     val playing: Boolean = false, val buffering: Boolean = false, val ended: Boolean = false,
     val volume: Float = 1f, val rate: Float = 1f, val format: AudioFormat? = null,
-    val output: AudioFormat? = null, val route: String? = null, val error: String? = null
+    val output: AudioFormat? = null, val route: String? = null, val error: String? = null,
+    // Runtime output negotiation, independent of the requested mode and the source format.
+    val outputBackend: String? = null, val outputExclusive: Boolean? = null, val outputFloat: Boolean? = null,
+    // PCM immediately after decoding; its container width is not the source's bit depth.
+    val decoded: AudioFormat? = null, val decodedFloat: Boolean? = null
 )
 
 enum class Transport { NEXT, PREVIOUS, ENDED }

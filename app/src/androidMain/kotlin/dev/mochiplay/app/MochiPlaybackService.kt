@@ -29,7 +29,7 @@ class MochiPlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        exo = newPlaybackPlayer(this)
+        exo = playback.createPlayer()
         val launch = requireNotNull(packageManager.getLaunchIntentForPackage(packageName))
         val activity = PendingIntent.getActivity(this, 0, launch,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)

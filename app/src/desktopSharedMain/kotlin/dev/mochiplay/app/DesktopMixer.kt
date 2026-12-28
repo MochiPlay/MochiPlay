@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import dev.mochiplay.i18n.*
 import dev.mochiplay.provider.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,6 +33,7 @@ internal class DesktopPlayback(private val scope: CoroutineScope) : CrossfadePla
     private var level = 1f
     private var progress = 1f
     private var paused = false
+    private var exclusive: PlayRequest? = null
 
     @Composable
     fun Video(modifier: Modifier) = front.Video(modifier)
@@ -54,6 +56,22 @@ internal class DesktopPlayback(private val scope: CoroutineScope) : CrossfadePla
 
     override fun load(request: PlayRequest) {
         finishTransition()
+        exclusive = request.takeIf { it.outputMode == OutputMode.EXCLUSIVE }
+        if (exclusive != null && (level != 1f || !request.autoplay)) {
+            stopDeck()
+            paused = true
+            current.value = PlaybackState(
+                ref = request.track.ref, volume = level,
+                positionMs = if (request.track.live) 0 else request.startMs.coerceAtLeast(0),
+                durationMs = if (request.track.live) 0 else request.track.durationMs,
+                error = if (level == 1f) null else text(Res.string.output_volume_required),
+            )
+            if (level == 1f) {
+                controls.attach(request.track)
+                controls.update(current.value)
+            } else controls.detach()
+            return
+        }
         start(request)
     }
 
@@ -67,7 +85,7 @@ internal class DesktopPlayback(private val scope: CoroutineScope) : CrossfadePla
                 onTransport(event)
             }
         }
-        deck.volume(if (outgoing == null) level else 0f)
+        if (exclusive == null) deck.volume(if (outgoing == null) level else 0f)
         deck.load(request)
         controls.attach(request.track)
         observer = scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -87,6 +105,7 @@ internal class DesktopPlayback(private val scope: CoroutineScope) : CrossfadePla
     }
 
     override fun crossfade(request: PlayRequest, durationMs: Long) {
+        if (exclusive != null || request.outputMode == OutputMode.EXCLUSIVE) return load(request)
         if (durationMs <= 0 || !front.state.value.playing || !request.autoplay) return load(request)
         finishTransition()
         outgoing = front
@@ -140,6 +159,14 @@ internal class DesktopPlayback(private val scope: CoroutineScope) : CrossfadePla
     }
 
     override fun play() {
+        val request = exclusive
+        if (request != null) {
+            val state = current.value
+            if (paused || state.ended || state.error != null) {
+                load(request.copy(startMs = if (state.ended) 0 else state.positionMs, autoplay = true))
+            }
+            return
+        }
         paused = false
         outgoing?.takeIf { !it.state.value.ended }?.play()
         front.play()
@@ -147,27 +174,49 @@ internal class DesktopPlayback(private val scope: CoroutineScope) : CrossfadePla
 
     override fun pause() {
         paused = true
+        if (exclusive != null) {
+            // Pausing mpv alone holds WASAPI exclusive. Keep the transport but relinquish the device.
+            stopDeck()
+            current.value = current.value.withoutOutput().copy(playing = false, buffering = false)
+            controls.update(current.value)
+            return
+        }
         outgoing?.pause()
         front.pause()
     }
 
     override fun seek(positionMs: Long) {
         finishTransition()
+        if (exclusive != null && paused) {
+            val state = current.value
+            if (exclusive?.track?.live != true) {
+                val position = positionMs.coerceIn(0L, state.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE)
+                current.value = state.copy(positionMs = position, ended = false)
+                controls.update(current.value)
+            }
+            return
+        }
         front.seek(positionMs)
     }
 
     override fun volume(value: Float) {
+        if (exclusive != null) return
         level = value.coerceIn(0f, 1f)
         applyGains()
         current.value = current.value.copy(volume = level)
     }
 
-    override fun stop() {
+    private fun stopDeck() {
         observer?.cancel()
         observer = null
         finishTransition()
         front.onTransport = {}
         front.stop()
+    }
+
+    override fun stop() {
+        exclusive = null
+        stopDeck()
         controls.detach()
         current.value = PlaybackState(volume = level)
     }

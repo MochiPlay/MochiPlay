@@ -1,0 +1,19 @@
+<resources>
+    <string name="output_mode">输出模式</string>
+    <string name="output_standard">标准</string>
+    <string name="output_hifi">Hi-Fi</string>
+    <string name="output_exclusive">独占</string>
+    <string name="output_shared">共享</string>
+    <string name="output_hifi_note">优先使用高精度输出，系统仍可能混音或重采样。</string>
+    <string name="output_exclusive_note">请先调低设备音量。独占时禁用应用音量和淡入淡出，其他应用可能无法出声。</string>
+    <string name="output_exclusive_confirm">启用独占输出</string>
+    <string name="output_volume_required">请先暂停播放，调低设备音量，再将应用音量调至最大。</string>
+    <string name="output_exclusive_unavailable">当前设备或格式不支持独占输出，请切回 Hi-Fi 或连接兼容的 DAC。</string>
+    <string name="output_decoded">解码格式</string>
+    <string name="output_default_device">系统默认输出</string>
+    <string name="output_float">浮点</string>
+    <string name="output_resampled">已重采样</string>
+    <string name="output_matched">采样率一致</string>
+    <string name="output_boundary">输出格式为播放器送往系统的格式，不代表 DAC 或蓝牙的最终格式。</string>
+    <string name="apple_lossless_unavailable">Apple Music 未能打开该无损音源，请重试或手动选择 AAC。</string>
+</resources>

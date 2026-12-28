@@ -21,12 +21,14 @@ import dev.mochiplay.app.Art
 import dev.mochiplay.app.DialogId
 import dev.mochiplay.app.PageId
 import dev.mochiplay.app.PlayerMode
+import dev.mochiplay.app.outputPathLabel
 import dev.mochiplay.i18n.*
 import dev.mochiplay.lyrics.LyricsFormat
 import dev.mochiplay.lyrics.LyricsLine
 import dev.mochiplay.lyrics.LyricsParser
 import dev.mochiplay.lyrics.LyricsPlayback
 import dev.mochiplay.provider.Action
+import dev.mochiplay.provider.Quality
 import dev.mochiplay.provider.Selection
 import dev.mochiplay.provider.Track
 import kotlinx.collections.immutable.persistentListOf
@@ -127,7 +129,7 @@ fun PlayerScreen(
     val canSeek = store.can(Action.SEEK, track)
     val canSkip = store.can(Action.SKIP, track)
     val canFavorite = store.can(Action.FAVORITE, track)
-    val canOutput = store.platform.canSelectOutput || store.can(Action.CAST, track)
+    val canOutput = store.outputModes.isNotEmpty() || store.platform.canSelectOutput || store.can(Action.CAST, track)
     val canTranslation = store.can(Action.TRANSLATION, track)
     val canRomanization = store.can(Action.ROMANIZATION, track)
     val canShareLyrics = store.can(Action.SHARE_LYRICS, track) && store.source.capabilities.shareLimit > 0
@@ -276,7 +278,7 @@ fun PlayerScreen(
         canFavorite = canFavorite,
         canMore = true,
         canSeek = canSeek,
-        canVolume = true,
+        canVolume = store.canAdjustVolume,
         canPrevious = canSkip,
         canNext = canSkip,
         reduceMotion = mochiReduceMotion(),
@@ -494,7 +496,7 @@ fun DesktopBar(
     val duration = track?.let { if (playback.durationMs > 0L) playback.durationMs else it.durationMs } ?: 0L
     val canLyrics = track != null && store.can(Action.LYRICS, track)
     val canQueue = store.can(Action.QUEUE, track)
-    val canOutput = store.platform.canSelectOutput || store.can(Action.CAST, track)
+    val canOutput = store.outputModes.isNotEmpty() || store.platform.canSelectOutput || store.can(Action.CAST, track)
     val canSeek = track != null && store.can(Action.SEEK, track)
     val canShuffle = store.can(Action.SHUFFLE, track)
     val canRepeat = store.can(Action.REPEAT, track)
@@ -516,7 +518,7 @@ fun DesktopBar(
         canQueue = canQueue,
         canOutput = canOutput,
         canSeek = canSeek,
-        canVolume = true,
+        canVolume = store.canAdjustVolume,
         buffering = playback.buffering,
         routeLabel = playback.route?.takeIf { it.isNotBlank() },
         darkTheme = MochiTheme.colorScheme.isDark,
@@ -578,11 +580,17 @@ fun QualityDialog(store: AppStore) {
     // With adaptive selection the requested version need not be the one being played.
     val stream by remember(store) { derivedStateOf { store.playback.format } }
     val output by remember(store) { derivedStateOf { store.playback.output } }
-    val route by remember(store) { derivedStateOf { store.playback.route } }
+    val route by remember(store) { derivedStateOf {
+        listOfNotNull(store.playback.route, store.playback.outputPathLabel()).joinToString(" · ").ifBlank { null }
+    } }
     val matchingVariantId = remember(track?.variants, stream, store.chosen, selection) {
         if (stream == null || track == null) null
         else store.chosen?.takeIf { variant ->
-            (selection == Selection.FIXED || selection == Selection.EXACT || variant.format == stream) &&
+            val actual = stream?.quality
+            val requested = variant.format.quality
+            val lossless = requested == Quality.LOSSLESS || requested == Quality.HI_RES
+            val matchesTier = !lossless || actual == requested
+            matchesTier && (selection == Selection.FIXED || selection == Selection.EXACT || variant.format == stream) &&
                 track.variants.any { it.id == variant.id }
         }?.id ?: track.variants.singleOrNull { it.format == stream }?.id
     }
@@ -593,6 +601,9 @@ fun QualityDialog(store: AppStore) {
         streamFormat = stream,
         outputFormat = output,
         routeLabel = route,
+        decoded = store.playback.decoded, decodedFloat = store.playback.decodedFloat,
+        outputFloat = store.playback.outputFloat,
+        outputError = store.playback.error,
         variants = track?.variants.orEmpty(),
         darkSurface = isDark,
         onSelectVariant = if (canSelect) store::selectVariant else null,

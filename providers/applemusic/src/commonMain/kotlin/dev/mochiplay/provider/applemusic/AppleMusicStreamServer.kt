@@ -29,17 +29,12 @@ import dev.mochiplay.applemusic.internal.platform.amNanoTime
 import dev.mochiplay.applemusic.internal.platform.amSynchronized
 import dev.mochiplay.applemusic.mp4.AlacFragmentWavDecoder
 import dev.mochiplay.provider.AudioVariant
+import dev.mochiplay.provider.PlayTarget
 import dev.mochiplay.provider.Quality
 import dev.mochiplay.provider.Track
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlin.concurrent.Volatile
 import kotlin.math.roundToLong
 
 /**
@@ -66,34 +61,7 @@ internal class AppleMusicStreamServer(
     private val maxSegmentCacheBytes: Long = DEFAULT_SEGMENT_CACHE_BYTES,
 ) {
     private val hls = HlsLosslessMaterializer(http, cacheRoot, decodeAlacToWav = !hasNativeAlacDecoder)
-    private val prepScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val sessionsLock = AmLock()
-    private val sessions = LinkedHashMap<String, StreamSession>() // LRU by insertion order
-    private val inflightLock = AmLock()
-    private val inflight = HashMap<String, InflightPrep>()
-
-    private class InflightPrep(
-        val deferred: CompletableDeferred<StreamSession>,
-        var job: Job? = null,
-        var waiters: Int = 0,
-    )
-
-    private interface StreamSession {
-        val key: String
-        val accountId: String
-        val trackId: String
-        val prefix: String
-        val entryUrl: String
-        suspend fun preloadHead(maxBytes: Long)
-        fun clearMemory()
-    }
-
-    private fun sessionKey(accountId: String, track: Track, variant: AudioVariant?): String {
-        val vid = variant?.id.orEmpty()
-        val q = variant?.format?.quality?.name.orEmpty()
-        val sp = variant?.format?.spatial?.name.orEmpty()
-        return "$accountId\u0000${track.id}\u0000$vid\u0000$q\u0000$sp"
-    }
+    private val sessions = AppleStreamSessions(maxSessions, ::disposeSession)
 
     private fun makePrefix(trackId: String): String {
         val safe = trackId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(48)
@@ -101,9 +69,9 @@ internal class AppleMusicStreamServer(
     }
 
     /** Resolves (or reuses a prefetched) streaming loopback URI for immediate playback. */
-    suspend fun resolve(client: AmCoreClient, track: Track, variant: AudioVariant?): String {
+    suspend fun resolve(client: AmCoreClient, track: Track, variant: AudioVariant?): PlayTarget.File {
         val session = getOrPrepare(client, track, variant)
-        return session.entryUrl
+        return PlayTarget.File(session.entryUrl, streamFormat = session.streamFormat)
     }
 
     /**
@@ -118,55 +86,20 @@ internal class AppleMusicStreamServer(
             throw e
         } catch (e: Exception) {
             // Head prefetch is strictly best-effort; on-demand playback still works without it.
-            amLogError("AppleMusicStreamServer preloadHead failed for ${track.id}: ${e::class.simpleName}: ${e.message}")
+            amLogError("AppleMusicStreamServer preloadHead failed for ${track.id}: ${e::class.simpleName}")
         }
         return session.entryUrl
     }
 
     /** Releases temporary stream/prefetch entries not belonging to [keepTrackIds]. */
-    fun releasePrefetch(keepTrackIds: Set<String> = emptySet()) {
-        val removed = ArrayList<StreamSession>()
-        amSynchronized(sessionsLock) {
-            val it = sessions.entries.iterator()
-            while (it.hasNext()) {
-                val entry = it.next().value
-                if (entry.trackId !in keepTrackIds) {
-                    removed.add(entry)
-                    it.remove()
-                }
-            }
-        }
-        removed.forEach(::disposeSession)
-    }
+    fun releasePrefetch(keepTrackIds: Set<String> = emptySet()) =
+        sessions.releaseMatching { it.trackId !in keepTrackIds }
 
-    fun clearAccount(accountId: String) {
-        val removed = ArrayList<StreamSession>()
-        amSynchronized(sessionsLock) {
-            val it = sessions.entries.iterator()
-            while (it.hasNext()) {
-                val entry = it.next().value
-                if (entry.accountId == accountId) {
-                    removed.add(entry)
-                    it.remove()
-                }
-            }
-        }
-        removed.forEach(::disposeSession)
-    }
+    fun clearAccount(accountId: String) = sessions.releaseMatching { it.accountId == accountId }
 
-    fun close() {
-        prepScope.cancel()
-        amSynchronized(inflightLock) {
-            inflight.values.forEach { it.deferred.cancel() }
-            inflight.clear()
-        }
-        val removed = amSynchronized(sessionsLock) {
-            sessions.values.toList().also { sessions.clear() }
-        }
-        removed.forEach(::disposeSession)
-    }
+    fun close() = sessions.close()
 
-    private fun disposeSession(session: StreamSession) {
+    private fun disposeSession(session: AppleStreamSession) {
         loopback.unregisterPrefix(session.prefix)
         session.clearMemory()
     }
@@ -175,84 +108,15 @@ internal class AppleMusicStreamServer(
         client: AmCoreClient,
         track: Track,
         variant: AudioVariant?,
-    ): StreamSession {
-        val key = sessionKey(client.accountId, track, variant)
-        amSynchronized(sessionsLock) {
-            val existing = sessions.remove(key)
-            if (existing != null) {
-                sessions[key] = existing
-                return existing
-            }
-        }
-
-        // Ref-counted singleflight: cancelling preload(B) when switching to B must not cancel an
-        // overlapping resolve(B) waiting on the same in-flight preparation.
-        val (prep, started) = amSynchronized(inflightLock) {
-            val running = inflight[key]
-            if (running != null) {
-                running.waiters++
-                running to false
-            } else {
-                val created = InflightPrep(CompletableDeferred(), waiters = 1)
-                inflight[key] = created
-                created to true
-            }
-        }
-        if (started) {
-            val job = prepScope.launch {
-                try {
-                    val created = prepareSession(key, client, track, variant)
-                    val evicted = ArrayList<StreamSession>()
-                    amSynchronized(sessionsLock) {
-                        sessions.remove(key)?.let(evicted::add)
-                        sessions[key] = created
-                        while (sessions.size > maxSessions) {
-                            val eldestKey = sessions.keys.firstOrNull() ?: break
-                            sessions.remove(eldestKey)?.let(evicted::add)
-                        }
-                    }
-                    evicted.forEach(::disposeSession)
-                    prep.deferred.complete(created)
-                } catch (e: CancellationException) {
-                    prep.deferred.cancel(e)
-                    throw e
-                } catch (e: Throwable) {
-                    prep.deferred.completeExceptionally(e)
-                } finally {
-                    amSynchronized(inflightLock) {
-                        if (inflight[key] === prep) inflight.remove(key)
-                    }
-                }
-            }
-            val cancelImmediately = amSynchronized(inflightLock) {
-                prep.job = job
-                prep.waiters == 0 && !prep.deferred.isCompleted
-            }
-            if (cancelImmediately) job.cancel()
-        }
-
-        try {
-            return prep.deferred.await()
-        } finally {
-            val cancelJob = amSynchronized(inflightLock) {
-                prep.waiters = (prep.waiters - 1).coerceAtLeast(0)
-                if (prep.waiters == 0 && !prep.deferred.isCompleted) {
-                    if (inflight[key] === prep) inflight.remove(key)
-                    prep.job
-                } else {
-                    null
-                }
-            }
-            cancelJob?.cancel()
-        }
+    ): AppleStreamSession = sessions.getOrPrepare(AppleStreamKey(client.accountId, track.id, variant)) {
+        prepareSession(client, track, variant)
     }
 
     private suspend fun prepareSession(
-        key: String,
         client: AmCoreClient,
         track: Track,
         variant: AudioVariant?,
-    ): StreamSession {
+    ): AppleStreamSession {
         val port = client.classic as? PortedClassicAssetPort
             ?: throw FairPlayException(
                 FairPlayErrorCode.NOT_CONFIGURED,
@@ -271,30 +135,18 @@ internal class AppleMusicStreamServer(
             "Live radio FairPlay playback is not supported by this build.",
         )
 
-        // Prefer FairPlay Streaming enhanced HLS (ALAC Lossless / Hi-Res / Dolby Atmos / Dolby Audio).
-        try {
-            val prepared = hls.prepareStream(client, track, variant)
-            if (prepared != null) {
-                val prefix = makePrefix(track.id)
-                val useWavStream = prepared.isAlac && !hasNativeAlacDecoder
-                val session = HlsStreamSession(
-                    key = key,
-                    accountId = client.accountId,
-                    trackId = track.id,
-                    prefix = prefix,
-                    prepared = prepared,
-                    hls = hls,
-                    loopback = loopback,
-                    streamAsWav = useWavStream,
-                    maxCacheBytes = maxSegmentCacheBytes,
-                )
-                session.register()
-                return session
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            amLogError("AppleMusicStreamServer HLS failed, falling back to Classic for ${track.id}: ${e::class.simpleName}: ${e.message}")
+        val prepared = prepareOnlineHls(variant) { hls.prepareStream(client, track, variant) }
+        if (prepared != null) {
+            val session = HlsStreamSession(
+                prefix = makePrefix(track.id),
+                prepared = prepared,
+                hls = hls,
+                loopback = loopback,
+                streamAsWav = prepared.isAlac && !hasNativeAlacDecoder,
+                maxCacheBytes = maxSegmentCacheBytes,
+            )
+            session.register()
+            return session
         }
 
         // Fall back to Classic FairPlay `.m4p` via RandomAccessReader over HTTP Range.
@@ -348,9 +200,6 @@ internal class AppleMusicStreamServer(
                 )
                 val prefix = makePrefix(track.id)
                 val session = ClassicStreamSession(
-                    key = key,
-                    accountId = client.accountId,
-                    trackId = track.id,
                     prefix = prefix,
                     reader = reader,
                     loopback = loopback,
@@ -442,16 +291,16 @@ internal class AppleMusicStreamServer(
      * incremental RIFF/WAVE streaming (`/audio.wav`) for Android devices without native ALAC.
      */
     private class HlsStreamSession(
-        override val key: String,
-        override val accountId: String,
-        override val trackId: String,
         override val prefix: String,
         private val prepared: HlsLosslessMaterializer.PreparedHlsStream,
         private val hls: HlsLosslessMaterializer,
         private val loopback: LoopbackStreamServer,
         private val streamAsWav: Boolean,
         private val maxCacheBytes: Long,
-    ) : StreamSession {
+    ) : AppleStreamSession {
+        override val streamFormat = prepared.streamFormat
+        @Volatile override var reusable = true
+            private set
         private val cacheLock = AmLock()
         private val segCache = LinkedHashMap<Int, ByteArray>() // bounded LRU
         private var cachedBytes = 0L
@@ -520,7 +369,15 @@ internal class AppleMusicStreamServer(
                     return hit
                 }
             }
-            val data = hls.fetchAndDecryptSegment(prepared, index)
+            val data = try {
+                hls.fetchAndDecryptSegment(prepared, index)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Keep the active URL alive for the player, but resolve a fresh one on the next attempt.
+                reusable = false
+                throw e
+            }
             if (data.size.toLong() <= maxCacheBytes) {
                 amSynchronized(cacheLock) {
                     segCache.remove(index)?.let { cachedBytes -= it.size.toLong() }
@@ -643,13 +500,10 @@ internal class AppleMusicStreamServer(
      * Full HTTP Range / 206 support with a bounded 2 MiB block cache.
      */
     private class ClassicStreamSession(
-        override val key: String,
-        override val accountId: String,
-        override val trackId: String,
         override val prefix: String,
         private val reader: RandomAccessReader,
         private val loopback: LoopbackStreamServer,
-    ) : StreamSession {
+    ) : AppleStreamSession {
         override var entryUrl = ""
             private set
 

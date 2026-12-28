@@ -25,6 +25,7 @@ import dev.mochiplay.applemusic.mp4.SampleEncryption
 import dev.mochiplay.applemusic.mp4.muxProgressive
 import dev.mochiplay.applemusic.mp4.plausibleAlac
 import dev.mochiplay.applemusic.mp4.plausibilityChecker
+import dev.mochiplay.provider.AudioFormat
 import dev.mochiplay.provider.AudioVariant
 import dev.mochiplay.provider.Quality
 import dev.mochiplay.provider.Spatial
@@ -95,9 +96,7 @@ internal class HlsLosslessMaterializer(
     internal data class PreparedHlsStream(
         val isDolby: Boolean,
         val isAlac: Boolean,
-        val sampleRate: Int,
-        val bitDepth: Int,
-        val bandwidth: Int,
+        val streamFormat: AudioFormat?,
         val mediaPlaylistUrl: String,
         val playlist: FpsPlaylist,
         val parsedInit: ParsedInit,
@@ -118,31 +117,23 @@ internal class HlsLosslessMaterializer(
         val quality = variant?.format?.quality
         val wantSpatial = variant?.format?.spatial
         val wantDolby = wantSpatial == Spatial.ATMOS || wantSpatial == Spatial.DOLBY_AUDIO
-        if (!wantDolby && (quality == Quality.EFFICIENT || quality == Quality.HIGH && variant.id != "default")) {
-            return null
-        }
+        if (wantDolby && (quality == Quality.HI_RES || quality == Quality.LOSSLESS)) return null
         val engine = client.fairPlay.engine as? PortedFairPlayEngine ?: return null
         if (!engine.isConfigured()) return null
 
         val masterUrl = resolveEnhancedHlsUrl(client, engine, track.id) ?: return null
         val masterBody = fetchBytes(masterUrl, null).decodeToString()
         val selectedUri: String
-        val sampleRate: Int
-        val bitDepth: Int
-        val bandwidth: Int
+        val streamFormat: AudioFormat?
         if (wantDolby) {
             val wantAtmos = wantSpatial == Spatial.ATMOS
             val dolby = selectDolbyFromMaster(masterBody, masterUrl, wantAtmos) ?: return null
             selectedUri = dolby.uri
-            sampleRate = 48_000
-            bitDepth = 16
-            bandwidth = dolby.bandwidth
+            streamFormat = null
         } else {
-            val selected: AlacCandidate = selectAlacFromMaster(masterBody, masterUrl, quality) ?: return null
+            val selected = selectStreamingAlac(masterBody, masterUrl, quality) ?: return null
             selectedUri = selected.uri
-            sampleRate = selected.sampleRate.takeIf { it > 0 } ?: 44_100
-            bitDepth = selected.bitDepth.takeIf { it > 0 } ?: 16
-            bandwidth = selected.bandwidth
+            streamFormat = selected.streamFormat
         }
 
         val playlistText = fetchBytes(selectedUri, null).decodeToString()
@@ -172,9 +163,7 @@ internal class HlsLosslessMaterializer(
         return PreparedHlsStream(
             isDolby = wantDolby,
             isAlac = !wantDolby,
-            sampleRate = sampleRate,
-            bitDepth = bitDepth,
-            bandwidth = bandwidth,
+            streamFormat = streamFormat,
             mediaPlaylistUrl = selectedUri,
             playlist = playlist,
             parsedInit = parsedInit,
@@ -294,9 +283,33 @@ internal class HlsLosslessMaterializer(
         val sampleRate: Int,
         val bitDepth: Int,
         val bandwidth: Int,
-    )
+    ) {
+        // BANDWIDTH is the HLS peak transport budget, not the ALAC audio bitrate.
+        val streamFormat get() = AudioFormat(
+            quality = if (sampleRate > 48_000) Quality.HI_RES else Quality.LOSSLESS,
+            codec = "ALAC",
+            sampleRate = sampleRate.takeIf { it > 0 },
+            bitDepth = bitDepth.takeIf { it > 0 },
+            spatial = Spatial.STEREO,
+        )
+    }
 
-    internal fun selectAlacFromMaster(body: String, baseUrl: String, quality: Quality?): AlacCandidate? {
+    /** Online selections are explicit; offline downloads retain their existing best-match policy. */
+    internal fun selectStreamingAlac(body: String, baseUrl: String, quality: Quality?): AlacCandidate? {
+        val selected = selectAlacFromMaster(body, baseUrl, quality, streaming = true) ?: return null
+        return when (quality) {
+            Quality.HI_RES -> selected.takeIf { it.sampleRate > 48_000 }
+            Quality.LOSSLESS -> selected.takeIf { it.sampleRate <= 48_000 }
+            else -> selected
+        }
+    }
+
+    internal fun selectAlacFromMaster(
+        body: String,
+        baseUrl: String,
+        quality: Quality?,
+        streaming: Boolean = false,
+    ): AlacCandidate? {
         val mediaByGroup = linkedMapOf<String, Pair<Int, Int>>()
         val candidates = mutableListOf<AlacCandidate>()
         var pendingAttrs: Map<String, String>? = null
@@ -326,13 +339,16 @@ internal class HlsLosslessMaterializer(
                     pendingAttrs = null
                     val codecs = attrs["CODECS"].orEmpty().lowercase()
                     val audioGroup = attrs["AUDIO"].orEmpty()
-                    if (codecs.contains("alac") || audioGroup.startsWith("audio-alac", true)) {
+                    val alacGroup = audioGroup.startsWith("audio-alac", true)
+                    if (codecs.contains("alac") || (alacGroup && (!streaming || codecs.isEmpty()))) {
                         val fromMedia = mediaByGroup[audioGroup]
                         val match = alacGroupRe.find(audioGroup)
-                        val sr = fromMedia?.first?.takeIf { it > 0 }
-                            ?: match?.groupValues?.get(1)?.toIntOrNull() ?: 44100
-                        val bd = fromMedia?.second?.takeIf { it > 0 }
-                            ?: match?.groupValues?.get(2)?.toIntOrNull() ?: 16
+                        val sr = attrs["SAMPLE-RATE"]?.toIntOrNull()?.takeIf { streaming && it > 0 }
+                            ?: fromMedia?.first?.takeIf { it > 0 }
+                            ?: match?.groupValues?.get(1)?.toIntOrNull() ?: if (streaming) 0 else 44_100
+                        val bd = attrs["BIT-DEPTH"]?.toIntOrNull()?.takeIf { streaming && it > 0 }
+                            ?: fromMedia?.second?.takeIf { it > 0 }
+                            ?: match?.groupValues?.get(2)?.toIntOrNull() ?: if (streaming) 0 else 16
                         val bw = attrs["BANDWIDTH"]?.toIntOrNull() ?: attrs["AVERAGE-BANDWIDTH"]?.toIntOrNull() ?: 0
                         candidates.add(AlacCandidate(resolveUrl(baseUrl, line), sr, bd, bw))
                     }
@@ -364,7 +380,7 @@ internal class HlsLosslessMaterializer(
             val attrs = data["attributes"]?.jsonObject ?: return@runCatching null
             val ext = attrs["extendedAssetUrls"]?.jsonObject ?: return@runCatching null
             ext["enhancedHls"]?.jsonPrimitive?.content?.takeIf { it.startsWith("https://", true) }
-        }.getOrNull()
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
         if (!fromAmp.isNullOrBlank()) return fromAmp
 
         return runCatching {
@@ -376,7 +392,7 @@ internal class HlsLosslessMaterializer(
                 ),
             )
             dispatched.playlistUrl.takeIf { it.startsWith("https://", true) }
-        }.getOrNull()
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
     }
 
     private suspend fun buildClearAlacAmFile(

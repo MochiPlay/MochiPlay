@@ -76,26 +76,29 @@ internal class DesktopDeck(private val scope: CoroutineScope) : PlaybackSession 
                         val pcm = path?.let { readPcmWave(it.toPath()) }
                         val media = pcm?.let { "slice://${it.start}-${it.end}@$path" } ?: path ?: uri
                         val isLoopback = path == null && loopback.matches(uri)
-                        NativeMpv(video = track.video, pcm = pcm, allowReferences = isLoopback).use { player ->
+                        NativeMpv(video = track.video, pcm = pcm, allowReferences = isLoopback, outputMode = request.outputMode).use { player ->
                             session.playMedia(player, media, initial)
                         }
                     }
                 }
                 if (ended.reason == MpvEvent.EOF && ended.error >= 0) {
                     val last = current.value
-                    current.value = last.copy(
+                    current.value = last.withoutOutput().copy(
                         positionMs = last.durationMs.takeIf { it > 0 } ?: last.positionMs,
                         ended = true, buffering = false, playing = false,
                     )
                     onTransport(Transport.ENDED)
                 } else fail(when (ended.error) {
                     -13 -> text(Res.string.desktop_file_unavailable)
+                    -14 -> if (request.outputMode == OutputMode.EXCLUSIVE) text(Res.string.output_exclusive_unavailable) else text(Res.string.desktop_play_failed)
                     -17 -> text(Res.string.desktop_unsupported_format)
                     -18 -> text(Res.string.desktop_decode_failed)
                     else -> text(Res.string.desktop_play_failed)
                 })
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: ExclusiveOutputUnavailable) {
+                if (active === session) fail(text(Res.string.output_exclusive_unavailable))
             } catch (_: MissingMpv) {
                 fail(text(Res.string.desktop_runtime_missing))
             } catch (_: okio.FileNotFoundException) {
@@ -109,9 +112,13 @@ internal class DesktopDeck(private val scope: CoroutineScope) : PlaybackSession 
     private suspend fun Session.playMedia(player: NativeMpv, media: String, initial: PlaybackState): MpvEvent {
         val track = request.track
         var applied = controls.value
-        player.set("volume", (applied.volume * 100).toString())
+        val exclusive = request.outputMode == OutputMode.EXCLUSIVE
+        val source = request.variant?.format ?: track.variants.firstOrNull()?.format
+        val audio = MpvAudio(player::get)
+        var ready = !exclusive
+        if (!exclusive) player.set("volume", (applied.volume * 100).toString())
         if (applied.seek > 0) player.set("start", (applied.seek / 1000.0).toString())
-        player.set("pause", if (applied.play) "no" else "yes")
+        player.set("pause", if (ready && applied.play) "no" else "yes")
         check(player.command("loadfile", media, "replace"))
         var loaded = false
         var seeking = false
@@ -129,13 +136,13 @@ internal class DesktopDeck(private val scope: CoroutineScope) : PlaybackSession 
                     MpvEvent.NONE -> break
                     MpvEvent.END -> return event
                     MpvEvent.LOADED -> { loaded = true; refresh = true }
-                    MpvEvent.AUDIO_RECONFIG -> checkFormat = true
+                    MpvEvent.AUDIO_RECONFIG -> { checkFormat = true; refresh = true }
                     MpvEvent.RESTART -> { seeking = false; refresh = true }
                 }
             }
             val desired = controls.value
-            if (desired.volume != applied.volume) player.set("volume", (desired.volume * 100).toString())
-            if (desired.play != applied.play) {
+            if (!exclusive && desired.volume != applied.volume) player.set("volume", (desired.volume * 100).toString())
+            if (ready && desired.play != applied.play) {
                 player.set("pause", if (desired.play) "no" else "yes")
                 refresh = true
             }
@@ -146,24 +153,27 @@ internal class DesktopDeck(private val scope: CoroutineScope) : PlaybackSession 
             }
             applied = if (!loaded && seek) desired.copy(serial = applied.serial) else desired
             if (loaded && (refresh || clock.elapsedNow().inWholeMilliseconds >= 100)) {
+                if (checkFormat || formatClock.elapsedNow().inWholeMilliseconds >= (if (exclusive) 100 else 1000)) {
+                    val sample = if (exclusive) audio.exclusiveSample(last, source) else audio.sample(last, source)
+                    if (sample != null) {
+                        last = sample
+                        if (!ready && desired.play) {
+                            currentCoroutineContext().ensureActive()
+                            player.set("pause", "no")
+                        }
+                        ready = true
+                        checkFormat = false
+                        formatClock = TimeSource.Monotonic.markNow()
+                    }
+                }
                 // Do not extrapolate the requested seek position until mpv resumes its clock.
-                val buffering = seeking || player.get("paused-for-cache") == "yes"
+                val buffering = !ready || seeking || player.get("paused-for-cache") == "yes"
                 val position = if (seeking) desired.seek else player.millis("time-pos") ?: last.positionMs
                 last = last.copy(
                     playing = desired.play && !buffering, buffering = buffering,
                     durationMs = if (track.live) 0 else player.millis("duration") ?: last.durationMs,
                     positionMs = position, volume = desired.volume,
                 )
-                if (checkFormat || formatClock.elapsedNow().inWholeMilliseconds >= 1000) {
-                    val source = request.variant?.format ?: track.variants.firstOrNull()?.format
-                    val device = player.get("audio-device")?.takeUnless { it == "auto" }
-                    last = last.copy(
-                        format = player.streamFormat(source), output = player.outputFormat(),
-                        route = device ?: player.get("current-ao")?.let { text(Res.string.desktop_default_output, it.uppercase()) },
-                    )
-                    checkFormat = false
-                    formatClock = TimeSource.Monotonic.markNow()
-                }
                 // A newer command or request can arrive while mpv is reporting the old position.
                 withContext(scope.coroutineContext.minusKey(Job)) {
                     val latest = controls.value
@@ -176,7 +186,7 @@ internal class DesktopDeck(private val scope: CoroutineScope) : PlaybackSession 
             }
             if (video != null && loaded) video.draw(player, viewport.value)?.let { frame.value = it }
             delay(when {
-                !loaded || seeking -> 16L
+                !loaded || !ready || seeking -> 16L
                 video != null && desired.play -> 16L
                 else -> 50L
             })
@@ -206,6 +216,7 @@ internal class DesktopDeck(private val scope: CoroutineScope) : PlaybackSession 
     }
 
     override fun volume(value: Float) {
+        if (active?.request?.outputMode == OutputMode.EXCLUSIVE) return
         val level = value.coerceIn(0f, 1f)
         active?.let { it.controls.value = it.controls.value.copy(volume = level) }
         current.value = current.value.copy(volume = level)
@@ -224,7 +235,7 @@ internal class DesktopDeck(private val scope: CoroutineScope) : PlaybackSession 
     }
 
     private fun fail(message: String) {
-        current.value = PlaybackState(ref = current.value.ref, volume = current.value.volume, error = message)
+        current.value = current.value.withoutOutput().copy(playing = false, buffering = false, error = message)
     }
 }
 

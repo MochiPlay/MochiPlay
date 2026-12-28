@@ -157,7 +157,7 @@ fun DesktopPlayerBar(
                 val sideWidth = minOf(desiredSide, maxSafeSide).coerceAtMost(308.dp)
                 val centerWidth = (contentWidth - sideWidth * 2).coerceAtLeast(0.dp)
                 val volumeWidth = (sideWidth - sideButtonSize * minRightButtons - 6.dp).coerceIn(112.dp, 148.dp)
-                val showQuality = centerWidth >= 160.dp && streamFormat != null
+                val showQuality = centerWidth >= 160.dp && (streamFormat != null || track.variants.any { it.stream })
 
                 Row(
                     modifier = Modifier

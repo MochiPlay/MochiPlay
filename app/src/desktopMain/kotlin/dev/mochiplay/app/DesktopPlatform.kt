@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import dev.mochiplay.i18n.*
 import dev.mochiplay.provider.ImportedFile
+import dev.mochiplay.provider.OutputMode
 import dev.mochiplay.provider.PlaybackSession
 import java.awt.Desktop
 import java.awt.FileDialog
@@ -116,6 +117,7 @@ class DesktopPlatform : Platform {
         Desktop.getDesktop().browse(uri)
     }
 
+    override val outputModes = if (isWindows) OutputMode.entries else emptyList()
     override val canSelectOutput: Boolean
         get() = isWindows && Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)
 
@@ -131,7 +133,7 @@ class DesktopPlatform : Platform {
         }
     }
 
-    private companion object {
+    internal companion object {
         val os: String = System.getProperty("os.name")
         val isWindows = os.startsWith("Windows")
     }

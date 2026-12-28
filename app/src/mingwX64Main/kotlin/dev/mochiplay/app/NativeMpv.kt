@@ -3,6 +3,7 @@
 package dev.mochiplay.app
 
 import dev.mochiplay.provider.AudioFormat
+import dev.mochiplay.provider.OutputMode
 import dev.mochiplay.provider.Quality
 import dev.mochiplay.provider.Spatial
 import kotlinx.cinterop.*
@@ -62,6 +63,7 @@ internal class NativeMpv(
     probe: Boolean = false,
     pcm: PcmWave? = null,
     allowReferences: Boolean = false,
+    outputMode: OutputMode = OutputMode.STANDARD,
 ) : AutoCloseable {
     private val handle = mpv.create() ?: throw MissingMpv()
     private var renderer: COpaquePointer? = null
@@ -79,7 +81,12 @@ internal class NativeMpv(
             option("audio-client-name", "MochiPlay")
             option("pause", "yes")
             option("idle", "yes")
-            if (probe) option("ao", "null")
+            if (probe) option("ao", "null") else try {
+                outputMode.configureWindowsAudio(::option)
+            } catch (e: IllegalStateException) {
+                if (outputMode == OutputMode.EXCLUSIVE) throw ExclusiveOutputUnavailable()
+                throw e
+            }
             option("vo", if (video) "libmpv" else "null")
             if (!video && !probe) option("vid", "no")
             if (pcm != null) {
@@ -172,35 +179,7 @@ internal class NativeMpv(
     }
 
     fun millis(key: String): Long? = get(key)?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }?.let { (it * 1000).toLong() }
-    private fun positive(key: String) = get(key)?.toIntOrNull()?.takeIf { it > 0 }
-
-    fun streamFormat(source: AudioFormat? = null): AudioFormat? {
-        val codec = get("audio-codec-name") ?: get("current-tracks/audio/codec") ?: return source
-        val hz = positive("audio-params/samplerate") ?: positive("current-tracks/audio/demux-samplerate")
-        val channels = positive("audio-params/channel-count") ?: positive("current-tracks/audio/demux-channel-count")
-        val lossless = codec == "flac" || codec == "alac" || codec == "ape" || codec == "truehd" || codec.startsWith("pcm_")
-        return AudioFormat(
-            quality = if (lossless) losslessQuality(hz) else source?.quality,
-            codec = if (codec.startsWith("pcm_")) "PCM" else codec.uppercase(),
-            sampleRate = hz, channels = channels, spatial = spatialLayout(channels),
-            bitDepth = source?.bitDepth?.takeIf { lossless },
-            bitrate = positive("current-tracks/audio/demux-bitrate") ?: source?.bitrate ?: positive("audio-bitrate"),
-            digitalMaster = source?.digitalMaster,
-        )
-    }
-
-    fun outputFormat(): AudioFormat? {
-        val hz = positive("audio-out-params/samplerate") ?: return null
-        val channels = positive("audio-out-params/channel-count")
-        val bits = when (get("audio-out-params/format")?.removeSuffix("p")) {
-            "s16" -> 16
-            "s24" -> 24
-            "s32", "float" -> 32
-            "double" -> 64
-            else -> null
-        }
-        return AudioFormat(codec = "PCM", sampleRate = hz, bitDepth = bits, channels = channels, spatial = spatialLayout(channels))
-    }
+    fun streamFormat(): AudioFormat? = MpvAudio(::get).streamFormat()
 }
 
 internal fun losslessQuality(hz: Int?) = if (hz != null && hz > 48_000) Quality.HI_RES else Quality.LOSSLESS

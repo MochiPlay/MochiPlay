@@ -15,5 +15,6 @@ interface Platform {
     fun selectOutput()
     fun releaseMusicAccess() {}
     val canSelectOutput: Boolean get() = false
+    val outputModes: List<OutputMode> get() = emptyList()
     @Composable fun Video(modifier: Modifier)
 }

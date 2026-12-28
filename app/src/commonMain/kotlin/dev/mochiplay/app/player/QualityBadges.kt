@@ -64,6 +64,7 @@ import ui.feice.mochi.basic.MochiSurface
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.basic.rememberMochiSheetState
 import ui.feice.mochi.list.MochiListDefaults
+import ui.feice.mochi.list.MochiListColors
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.MochiListSection
 import ui.feice.mochi.theme.LocalContentColor
@@ -377,14 +378,15 @@ fun PlayerInlineQualityBadge(
     contentColor: Color = Color.White.copy(alpha = 0.6f),
     onClick: (() -> Unit)? = null
 ) {
-    if (format == null) return
     val kind = resolveInlinePlayerBadge(format)
     if (kind == null) {
         // Keep the same route back to the selector after switching to a lossy stream.
-        val codec = format.codec?.takeIf { it.isNotBlank() }?.uppercase() ?: format.quality?.label
-        val detail = formatBitrateKbps(format.bitrate) ?: formatSampleRate(format.sampleRate)
-        val label = listOfNotNull(codec, detail).joinToString(" · ")
-        if (label.isEmpty()) return
+        val codec = format?.codec?.takeIf { it.isNotBlank() }?.uppercase() ?: format?.quality?.label
+        val detail = formatBitrateKbps(format?.bitrate) ?: formatSampleRate(format?.sampleRate)
+        val label = listOfNotNull(codec, detail).joinToString(" · ").ifEmpty {
+            if (onClick == null) return
+            text(Res.string.settings_quality)
+        }
         val target = if (onClick == null) modifier else modifier.sizeIn(minWidth = 48.dp, minHeight = 32.dp)
             .clip(RoundedCornerShape(4.dp))
             .clickable(role = Role.Button, onClickLabel = text(Res.string.player_quality_details_title), onClick = onClick)
@@ -477,6 +479,26 @@ fun AudioFormat.summaryLine(): String {
     return if (parts.isEmpty()) text(Res.string.player_spec_not_reported_tech) else parts.joinToString(" · ")
 }
 
+@Composable
+internal fun OutputPathRows(
+    stream: AudioFormat?, output: AudioFormat?, floating: Boolean?, error: String?,
+    decoded: AudioFormat?, decodedFloat: Boolean?, colors: MochiListColors = MochiListDefaults.colors()
+) {
+    fun AudioFormat.pcmLabel(isFloat: Boolean?) = if (isFloat == true) {
+        copy(codec = "PCM ${text(Res.string.output_float)}").summaryLine()
+    } else summaryLine()
+    if (decoded != null) MochiListRow(text(Res.string.output_decoded), colors = colors,
+        subtitle = decoded.pcmLabel(decodedFloat))
+    MochiListRow(text(Res.string.player_quality_row_output_format), colors = colors,
+        subtitle = output?.pcmLabel(floating) ?: error ?: text(Res.string.player_spec_not_reported))
+    val from = formatSampleRate(stream?.sampleRate) ?: return
+    val to = formatSampleRate(output?.sampleRate) ?: return
+    if (stream?.sampleRate == output?.sampleRate) {
+        MochiListRow(text(Res.string.player_quality_row_sample_rate), value = text(Res.string.output_matched), colors = colors)
+    } else {
+        MochiListRow(text(Res.string.output_resampled), value = "$from → $to", colors = colors)
+    }
+}
 /**
  * Detailed quality sheet separating actual stream, device output, and catalog-available variants.
  * Never fabricates unknown fields and clearly notes Bluetooth / system-mix limitations.
@@ -491,7 +513,10 @@ fun QualityInfoContent(
     modifier: Modifier = Modifier,
     darkSurface: Boolean = true,
     onSelectVariant: ((AudioVariant) -> Unit)? = null,
-    selectedVariantId: String? = null
+    selectedVariantId: String? = null,
+    outputFloat: Boolean? = null,
+    decoded: AudioFormat? = null, decodedFloat: Boolean? = null,
+    outputError: String? = null
 ) {
     val scheme = MochiTheme.colorScheme
     val primaryColor = scheme.onSurface
@@ -502,7 +527,6 @@ fun QualityInfoContent(
     val streamBadge = resolveInlinePlayerBadge(streamFormat)
     val catalogBadges = remember(variants) { resolveCatalogBadges(variants) }
     val streamIsLossless = streamFormat?.quality == Quality.LOSSLESS || streamFormat?.quality == Quality.HI_RES
-    val outputConfirmedLossless = outputFormat?.quality == Quality.LOSSLESS || outputFormat?.quality == Quality.HI_RES
     val catalogHasLossless = catalogBadges.any { it is QualityBadgeKind.Lossless || it is QualityBadgeKind.HiResLossless }
 
     val listColors = MochiListDefaults.colors(
@@ -550,8 +574,7 @@ fun QualityInfoContent(
                 )
             streamIsLossless && outputFormat == null ->
                 text(Res.string.player_quality_note_output_unknown)
-            streamIsLossless && !outputConfirmedLossless ->
-                text(Res.string.player_quality_note_output_resampled)
+            streamIsLossless && outputFormat != null -> text(Res.string.output_boundary)
             else -> null
         }
         if (note != null) {
@@ -588,11 +611,7 @@ fun QualityInfoContent(
                 subtitle = routeLabel?.takeIf { it.isNotBlank() } ?: notReported,
                 colors = listColors
             )
-            MochiListRow(
-                title = text(Res.string.player_quality_row_output_format),
-                subtitle = outputFormat?.summaryLine() ?: text(Res.string.player_spec_not_reported_output),
-                colors = listColors
-            )
+            OutputPathRows(streamFormat, outputFormat, outputFloat, outputError, decoded, decodedFloat, listColors)
         }
 
         if (variants.isNotEmpty()) {
@@ -637,7 +656,10 @@ fun QualityInfoModalSheet(
     containerColor: Color = MochiDefaults.sheetBackground(),
     darkSurface: Boolean = true,
     onSelectVariant: ((AudioVariant) -> Unit)? = null,
-    selectedVariantId: String? = null
+    selectedVariantId: String? = null,
+    outputFloat: Boolean? = null,
+    decoded: AudioFormat? = null, decodedFloat: Boolean? = null,
+    outputError: String? = null
 ) {
     val sheetState = rememberMochiSheetState(detents = listOf(MochiSheetDetent.Large))
     LaunchedEffect(sheetState) { sheetState.show() }
@@ -655,6 +677,9 @@ fun QualityInfoModalSheet(
             trackTitle = trackTitle,
             streamFormat = streamFormat,
             outputFormat = outputFormat,
+            decoded = decoded, decodedFloat = decodedFloat,
+            outputFloat = outputFloat,
+            outputError = outputError,
             routeLabel = routeLabel,
             variants = variants,
             darkSurface = darkSurface,

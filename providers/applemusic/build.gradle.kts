@@ -46,9 +46,12 @@ kotlin {
         commonTest.dependencies {
             implementation(kotlin("test"))
         }
-        named("desktopTest").dependencies {
-            implementation(kotlin("test"))
-            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+        named("desktopTest") {
+            kotlin.srcDir("src/desktopChecks/kotlin")
+            dependencies {
+                implementation(kotlin("test"))
+                implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+            }
         }
     }
 }

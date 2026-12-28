@@ -1,0 +1,19 @@
+<resources>
+    <string name="output_mode">Output mode</string>
+    <string name="output_standard">Standard</string>
+    <string name="output_hifi">Hi-Fi</string>
+    <string name="output_exclusive">Exclusive</string>
+    <string name="output_shared">Shared</string>
+    <string name="output_hifi_note">Prefers high-precision audio. The system may still mix or resample it.</string>
+    <string name="output_exclusive_note">Turn down the device first. Exclusive mode bypasses app volume and crossfade and may mute other apps.</string>
+    <string name="output_exclusive_confirm">Enable exclusive output</string>
+    <string name="output_volume_required">Pause playback, lower the device volume and set app volume to maximum first.</string>
+    <string name="output_exclusive_unavailable">Exclusive output is unavailable for this device or format. Try Hi-Fi or a compatible DAC.</string>
+    <string name="output_decoded">Decoded PCM</string>
+    <string name="output_default_device">Default system output</string>
+    <string name="output_float">Float</string>
+    <string name="output_resampled">Resampled</string>
+    <string name="output_matched">Same sample rate</string>
+    <string name="output_boundary">Output shows the format sent to the system, not the final DAC or Bluetooth format.</string>
+    <string name="apple_lossless_unavailable">Apple Music could not open this lossless stream. Retry or select AAC.</string>
+</resources>

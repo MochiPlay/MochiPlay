@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import dev.mochiplay.i18n.*
 import dev.mochiplay.provider.ImportedFile
 import dev.mochiplay.provider.Network
+import dev.mochiplay.provider.OutputMode
 import dev.mochiplay.provider.PlaybackSession
 import kotlinx.cinterop.*
 import kotlinx.coroutines.*
@@ -79,6 +80,7 @@ class DesktopPlatform(private val scope: CoroutineScope) : Platform {
         if (!webUrl.matches(url) || !openWithShell(url)) showWarning(text(Res.string.desktop_link_error))
     }
 
+    override val outputModes = OutputMode.entries
     override val canSelectOutput get() = true
 
     override fun selectOutput() {

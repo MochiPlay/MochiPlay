@@ -17,6 +17,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -24,6 +25,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import dev.mochiplay.i18n.*
+import dev.mochiplay.provider.AudioFormat
+import dev.mochiplay.provider.OutputMode
 import dev.mochiplay.provider.PlayRequest
 import dev.mochiplay.provider.PlayTarget
 import dev.mochiplay.provider.PlaybackState
@@ -36,17 +39,6 @@ import java.io.File
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
-
-@OptIn(UnstableApi::class)
-internal fun newPlaybackPlayer(context: Context): ExoPlayer {
-    val attributes = AudioAttributes.Builder()
-        .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
-    return ExoPlayer.Builder(context)
-        .setAudioAttributes(attributes, true)
-        .setHandleAudioBecomingNoisy(true)
-        .setWakeMode(C.WAKE_MODE_LOCAL)
-        .build()
-}
 
 /** Service-owned ExoPlayer, with a process-owned transport so Activity replacement never interrupts music. */
 @OptIn(UnstableApi::class)
@@ -62,6 +54,7 @@ internal class AndroidPlayback(private val context: Context) : CrossfadePlayback
         private set
     private var request: PlayRequest? = null
     private var serial = 0L
+    private var renderers: PlaybackRenderers? = null
     private var audioTrack: AudioSink.AudioTrackConfig? = null
     private var routes: Routes? = null
     private var replacePlayer: ((ExoPlayer) -> Unit)? = null
@@ -71,9 +64,13 @@ internal class AndroidPlayback(private val context: Context) : CrossfadePlayback
     private val mixer = object : AnalyticsListener {
         override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime, audioTrackConfig: AudioSink.AudioTrackConfig) {
             audioTrack = audioTrackConfig
+            exo?.let(::publish)
         }
         override fun onAudioTrackReleased(eventTime: AnalyticsListener.EventTime, audioTrackConfig: AudioSink.AudioTrackConfig) {
-            if (audioTrack === audioTrackConfig) audioTrack = null
+            if (audioTrack === audioTrackConfig) {
+                audioTrack = null
+                exo?.let(::publish)
+            }
         }
     }
     private val clock = object : Runnable {
@@ -82,6 +79,48 @@ internal class AndroidPlayback(private val context: Context) : CrossfadePlayback
             publish(player)
             if (player === exo && player.isPlaying) main.postDelayed(this, 150)
         }
+    }
+
+    internal fun createPlayer(mode: OutputMode = request?.outputMode ?: OutputMode.HIFI): ExoPlayer {
+        val attributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
+        val source = request?.let { it.confirmedFormat() ?: it.variant?.format }
+        val renderers = PlaybackRenderers(context, mode, attributes, source) { failed ->
+            main.post { if (this.renderers === failed && request != null) failExclusive() }
+        }
+        val player = ExoPlayer.Builder(context, renderers)
+            .setAudioAttributes(attributes, true)
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
+            .build()
+        this.renderers = renderers
+        return player
+    }
+
+    private fun failExclusive() {
+        serial++ // Ignore events from the stopped track, including late route notifications.
+        main.removeCallbacks(clock)
+        audioTrack = null
+        exo?.stop()
+        exo?.clearMediaItems()
+        snapshot.value = state.value.copy(playing = false, buffering = false, route = null, output = null,
+            outputBackend = null, outputExclusive = null, outputFloat = null,
+            decoded = null, decodedFloat = null,
+            error = text(Res.string.output_exclusive_unavailable))
+    }
+
+    private fun PlayRequest.confirmedFormat(): AudioFormat? {
+        val file = target as? PlayTarget.File ?: return null
+        return file.streamFormat ?: track.variants.singleOrNull()?.format?.takeIf { file.uri.startsWith("content:") }
+    }
+
+    private fun PlayRequest.streamInfo(player: ExoPlayer): AudioFormat? {
+        val confirmed = confirmedFormat()
+        val input = player.audioFormat ?: return confirmed
+        // A provider can serve decoded ALAC through a WAV endpoint. Never override an actual AAC stream.
+        if ((input.sampleMimeType == MimeTypes.AUDIO_RAW || input.sampleMimeType == MimeTypes.AUDIO_WAV) &&
+            (target as? PlayTarget.File)?.streamFormat?.codec == "ALAC") return confirmed
+        return input.streamInfo(confirmed ?: variant?.format)
     }
 
     private fun observe(player: ExoPlayer) {
@@ -107,8 +146,12 @@ internal class AndroidPlayback(private val context: Context) : CrossfadePlayback
         if (Build.VERSION.SDK_INT >= 30) routes?.close()
         routes = null
         audioTrack = null
+        renderers = null
         exo = null
-        snapshot.value = state.value.copy(playing = false, buffering = false, route = null, output = null)
+        request = request?.copy(startMs = state.value.positionMs,
+            autoplay = player.playWhenReady && !state.value.ended && state.value.error == null)
+        snapshot.value = state.value.copy(playing = false, buffering = false, route = null, output = null,
+            outputBackend = null, outputExclusive = null, outputFloat = null, decoded = null, decodedFloat = null)
     }
 
     override suspend fun warmStart(target: PlayTarget.File) {
@@ -134,6 +177,11 @@ internal class AndroidPlayback(private val context: Context) : CrossfadePlayback
             snapshot.value = state.value.copy(ref = request.track.ref, error = text(Res.string.android_provider_player_required))
             return
         }
+        if (request.outputMode == OutputMode.EXCLUSIVE && (Build.VERSION.SDK_INT < 34 || state.value.volume != 1f)) {
+            stop()
+            snapshot.value = state.value.copy(ref = request.track.ref, error = text(Res.string.output_exclusive_unavailable))
+            return
+        }
         start(request)
     }
 
@@ -144,7 +192,19 @@ internal class AndroidPlayback(private val context: Context) : CrossfadePlayback
             positionMs = request.startMs, durationMs = request.track.durationMs, buffering = true)
         val player = exo
         if (player != null) {
-            prepare(player, request)
+            if (renderers?.mode != request.outputMode || request.outputMode == OutputMode.EXCLUSIVE) {
+                // Mixer preferences belong to the UID. Finish releasing the old player before a new negotiation.
+                val next = createPlayer(request.outputMode)
+                next.volume = state.value.volume
+                main.removeCallbacks(clock)
+                player.removeListener(this)
+                player.removeAnalyticsListener(mixer)
+                audioTrack = null
+                observe(next)
+                checkNotNull(replacePlayer)(next)
+                player.release()
+                prepare(next, request)
+            } else prepare(player, request)
         } else {
             // The service starts on the user's playback request. Media3 promotes it once playing.
             try {
@@ -174,8 +234,8 @@ internal class AndroidPlayback(private val context: Context) : CrossfadePlayback
         val uriText = (item.target as PlayTarget.File).uri
         val cleanPath = uriText.substringBefore('?')
         val mimeType = when {
-            cleanPath.endsWith(".m3u8", ignoreCase = true) -> androidx.media3.common.MimeTypes.APPLICATION_M3U8
-            cleanPath.endsWith(".wav", ignoreCase = true) -> androidx.media3.common.MimeTypes.AUDIO_WAV
+            cleanPath.endsWith(".m3u8", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
+            cleanPath.endsWith(".wav", ignoreCase = true) -> MimeTypes.AUDIO_WAV
             else -> null
         }
         val media = MediaItem.Builder().setMediaId(serial.toString())
@@ -191,10 +251,11 @@ internal class AndroidPlayback(private val context: Context) : CrossfadePlayback
         val old = exo
         val replace = replacePlayer
         if (old == null || replace == null || !old.isPlaying || !request.autoplay ||
+            renderers?.mode != request.outputMode || request.outputMode == OutputMode.EXCLUSIVE ||
             request.target !is PlayTarget.File || durationMs <= 0) return load(request)
 
         finishTransition()
-        val next = newPlaybackPlayer(context)
+        val next = createPlayer(request.outputMode)
         next.volume = 0f
         // Only the incoming player handles audio focus. The tail follows its pauses and suppression.
         old.setAudioAttributes(old.audioAttributes, false)
@@ -272,6 +333,8 @@ internal class AndroidPlayback(private val context: Context) : CrossfadePlayback
             return
         }
         if (player !== current || request == null) return
+        if (request?.outputMode == OutputMode.EXCLUSIVE && player.playbackState == Player.STATE_READY &&
+            !player.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO)) return failExclusive()
         if (player.playbackState == Player.STATE_ENDED || player.playbackState == Player.STATE_IDLE) {
             finishTransition()
         } else transition?.sync()
@@ -287,21 +350,33 @@ internal class AndroidPlayback(private val context: Context) : CrossfadePlayback
         val item = request ?: return
         if (player.currentMediaItem?.mediaId != serial.toString()) return
         val ready = player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED
-        val localFormat = if ((item.target as? PlayTarget.File)?.uri?.startsWith("content:") == true) {
-            item.track.variants.singleOrNull()?.format
-        } else null
-        val sourceFormat = item.variant?.format ?: localFormat
+        val pcm = renderers?.decoded?.takeIf { ready }
+        val exclusive = item.outputMode == OutputMode.EXCLUSIVE
+        val route = renderers?.verifiedRoute?.takeIf { player.isPlaying }
+        val track = audioTrack?.takeIf { ready && (!exclusive || route != null) }
         snapshot.value = state.value.copy(
             positionMs = player.currentPosition.coerceAtLeast(0),
             durationMs = player.duration.takeIf { it > 0 } ?: item.track.durationMs,
             playing = player.isPlaying, buffering = player.playbackState == Player.STATE_BUFFERING,
             ended = player.playbackState == Player.STATE_ENDED,
             volume = transitionVolume ?: player.volume, rate = player.playbackParameters.speed,
-            format = if (ready) player.audioFormat?.streamInfo(sourceFormat) ?: localFormat else null,
-            output = if (ready) audioTrack?.mixerInfo() else null,
-            route = if (Build.VERSION.SDK_INT >= 30) routes?.name else null,
+            format = if (ready) item.streamInfo(player) else null,
+            decoded = pcm?.let { AudioFormat(codec = "PCM", sampleRate = it.sampleRate,
+                channels = it.channelCount, bitDepth = pcmBits(it.pcmEncoding)) },
+            decodedFloat = pcm?.let { it.pcmEncoding == C.ENCODING_PCM_FLOAT },
+            output = track?.mixerInfo(),
+            outputBackend = track?.let { "AudioTrack" },
+            outputExclusive = track?.let { exclusive },
+            outputFloat = track?.let { it.encoding == C.ENCODING_PCM_FLOAT },
+            route = if (exclusive) route else if (Build.VERSION.SDK_INT >= 30) routes?.name else null,
             error = player.playerError?.let { error ->
-                android.util.Log.w("AndroidPlayback", "Playback failed code=${error.errorCode} uri=${(item.target as? PlayTarget.File)?.uri}", error)
+                android.util.Log.w("AndroidPlayback", "Playback failed code=${error.errorCode}", error)
+                if (exclusive && (error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED)) {
+                    return@let text(Res.string.output_exclusive_unavailable)
+                }
                 when (error.errorCode) {
                     PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> text(Res.string.android_file_missing)
                     PlaybackException.ERROR_CODE_IO_NO_PERMISSION -> text(Res.string.android_access_expired)
@@ -315,7 +390,7 @@ internal class AndroidPlayback(private val context: Context) : CrossfadePlayback
     override fun play() {
         val item = request ?: return
         val player = exo
-        if (player == null) {
+        if (player == null || state.value.error != null) {
             load(item.copy(startMs = if (state.value.ended) 0 else state.value.positionMs, autoplay = true))
             return
         }
@@ -341,6 +416,7 @@ internal class AndroidPlayback(private val context: Context) : CrossfadePlayback
     }
 
     override fun volume(value: Float) {
+        if (request?.outputMode == OutputMode.EXCLUSIVE && value != 1f) return failExclusive()
         val volume = value.coerceIn(0f, 1f)
         snapshot.value = state.value.copy(volume = volume)
         transition?.applyGains() ?: exo?.setVolume(volume)
@@ -349,6 +425,7 @@ internal class AndroidPlayback(private val context: Context) : CrossfadePlayback
     override fun stop() {
         finishTransition()
         request = null
+        audioTrack = null
         main.removeCallbacks(clock)
         exo?.stop()
         exo?.clearMediaItems()

@@ -12,7 +12,7 @@ import dev.mochiplay.provider.PlayRequest
 import dev.mochiplay.provider.PlayTarget
 import dev.mochiplay.provider.PlaybackSession
 import dev.mochiplay.provider.PlaybackState
-import dev.mochiplay.provider.Quality
+import dev.mochiplay.provider.OutputMode
 import dev.mochiplay.provider.Transport
 import java.io.File
 import java.io.FileNotFoundException
@@ -20,6 +20,7 @@ import java.net.URI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -51,13 +52,39 @@ internal class DesktopDeck(private val scope: CoroutineScope) : PlaybackSession 
     private var playWhenReady = false
     private var player by mutableStateOf<MpvMediampPlayer?>(null)
 
-    // Extract and load the native runtime off the EDT, once, even when the first request is replaced.
-    private val engine = scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
-        MpvMediampPlayer(Unit, scope.coroutineContext, Dispatchers.Main.immediate) { mpv ->
-            mpv.option("audio-client-name", text(Res.string.desktop_app_name))
-            mpv.option("audio-display", "no")
-            mpv.option("sub-auto", "no")
-            mpv.option("audio-file-auto", "no")
+    private var engine: Deferred<MpvMediampPlayer>? = null
+    private var engineMode: OutputMode? = null
+
+    // Keep one handle across tracks. Recreate on mode changes because mpv cannot
+    // reset an explicit audio-format to automatic via the string option API.
+    private fun engineFor(mode: OutputMode): Deferred<MpvMediampPlayer> {
+        engine?.let { if (mode == engineMode && !it.isCancelled) return it }
+        closeEngine()
+        engineMode = mode
+        return scope.async(Dispatchers.IO) {
+            MpvMediampPlayer(Unit, scope.coroutineContext, Dispatchers.Main.immediate) { mpv ->
+                mpv.option("audio-client-name", text(Res.string.desktop_app_name))
+                mpv.option("audio-display", "no")
+                mpv.option("sub-auto", "no")
+                mpv.option("audio-file-auto", "no")
+                mode.configureWindowsAudio { key, value ->
+                    if (!mpv.option(key, value)) {
+                        if (mode == OutputMode.EXCLUSIVE) throw ExclusiveOutputUnavailable()
+                        error("mpv option: $key")
+                    }
+                }
+            }
+        }.also { engine = it }
+    }
+
+    private fun closeEngine() {
+        val old = engine ?: return
+        engine = null
+        engineMode = null
+        player = null
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            old.join()
+            if (!old.isCancelled) old.await().close()
         }
     }
 
@@ -89,7 +116,7 @@ internal class DesktopDeck(private val scope: CoroutineScope) : PlaybackSession 
                     return@launch
                 }
                 val file = if (isFile) File(URI(uriText)) else null
-                engine.start()
+                val engine = engineFor(if (DesktopPlatform.isWindows) request.outputMode else OutputMode.STANDARD)
                 val source = if (file != null) {
                     withContext(Dispatchers.IO) {
                         if (!file.isFile || !file.canRead()) throw FileNotFoundException()
@@ -100,12 +127,16 @@ internal class DesktopDeck(private val scope: CoroutineScope) : PlaybackSession 
                 }
                 val backend = engine.await()
                 player = backend
-                backend.features.getOrFail(AudioLevelController).setVolume(current.value.volume)
+                if (request.outputMode != OutputMode.EXCLUSIVE) {
+                    backend.features.getOrFail(AudioLevelController).setVolume(current.value.volume)
+                }
                 playMedia(backend, file?.absolutePath ?: uriText, request, source)
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: ExclusiveOutputUnavailable) {
+                fail(text(Res.string.output_exclusive_unavailable))
             } catch (e: PlaybackException) {
-                fail(e.description())
+                fail(e.description(request.outputMode))
             } catch (_: FileNotFoundException) {
                 fail(text(Res.string.desktop_file_unavailable))
             } catch (_: LinkageError) {
@@ -126,28 +157,53 @@ internal class DesktopDeck(private val scope: CoroutineScope) : PlaybackSession 
     private suspend fun playMedia(backend: MpvMediampPlayer, mediaUri: String, request: PlayRequest, source: AudioFormat?) = coroutineScope {
         // Identity distinguishes two consecutive queue entries that reference the same recording.
         val data = UriMediaData(mediaUri)
+        val exclusive = request.outputMode == OutputMode.EXCLUSIVE
         launch(start = CoroutineStart.UNDISPATCHED) {
             backend.events.collect { event ->
                 if (event is PlaybackEvent.MediaEnded && event.mediaData === data) {
-                    publish(current.value.copy(
+                    publish(current.value.withoutOutput().copy(
                         playing = false, ended = true, buffering = false, positionMs = event.finalPositionMillis,
                     ))
+                    if (exclusive) {
+                        this@coroutineScope.coroutineContext[Job]?.cancel()
+                        backend.stopPlayback() // MediaMP uses keep-open=always, including at EOF.
+                    }
                     onTransport(Transport.ENDED)
                 }
             }
         }
-        backend.setMediaData(data, playWhenReady, current.value.positionMs)
+        backend.setMediaData(data, playWhenReady && !exclusive, current.value.positionMs)
         val mpv = backend.impl as MPVHandle
+        val audio = MpvAudio(mpv::getPropertyString)
+        if (exclusive) {
+            while (true) {
+                val error = (backend.state.value.mediaStatus as? MediaStatus.Error)?.error
+                if (error != null) throw error
+                val sample = audio.exclusiveSample(current.value, source)
+                if (sample != null) {
+                    publish(sample)
+                    break
+                }
+                delay(20)
+            }
+            if (playWhenReady) backend.play()
+        }
         launch {
-            // The output device can change while the track remains open. No clock is synthesized here.
+            // The device or stream format can change while a track remains open.
             while (isActive && backend.mediaData.value === data) {
-                val stream = mpv.streamFormat(source, request.variant?.format)
-                publish(current.value.copy(format = stream, output = mpv.outputFormat(), route = mpv.route()))
-                delay(1000)
+                if (exclusive) {
+                    delay(100)
+                    if (backend.state.value.mediaStatus == MediaStatus.Ended) break
+                    audio.exclusiveSample(current.value, source)?.let(::publish)
+                } else {
+                    publish(audio.sample(current.value, source))
+                    delay(1000)
+                }
             }
         }
         combine(backend.state, backend.currentPositionMillis, backend.mediaProperties) { status, position, media ->
             val error = (status.mediaStatus as? MediaStatus.Error)?.error
+            if (exclusive && error != null) throw error
             current.value.copy(
                 positionMs = position,
                 durationMs = if (request.track.live) 0 else media?.durationMillis ?: request.track.durationMs,
@@ -161,7 +217,7 @@ internal class DesktopDeck(private val scope: CoroutineScope) : PlaybackSession 
 
     override fun play() = dispatch {
         playWhenReady = true
-        player?.play()
+        if (engineMode != OutputMode.EXCLUSIVE) player?.play()
     }
 
     override fun pause() = dispatch {
@@ -180,7 +236,7 @@ internal class DesktopDeck(private val scope: CoroutineScope) : PlaybackSession 
 
     override fun volume(value: Float) = dispatch {
         val volume = value.coerceIn(0f, 1f)
-        player?.features?.getOrFail(AudioLevelController)?.setVolume(volume)
+        if (engineMode != OutputMode.EXCLUSIVE) player?.features?.getOrFail(AudioLevelController)?.setVolume(volume)
         publish(current.value.copy(volume = volume))
     }
 
@@ -188,10 +244,7 @@ internal class DesktopDeck(private val scope: CoroutineScope) : PlaybackSession 
 
     override fun release() = dispatch {
         clear()
-        // The opening request may have been cancelled before it attached the native handle.
-        if (!engine.isActive && !engine.isCompleted) engine.cancel()
-        else if (!engine.isCancelled) scope.launch { engine.await().close() }
-        player = null
+        closeEngine()
         onTransport = {}
     }
 
@@ -204,7 +257,7 @@ internal class DesktopDeck(private val scope: CoroutineScope) : PlaybackSession 
 
     private fun fail(message: String) {
         player?.stopPlayback()
-        current.value = PlaybackState(ref = current.value.ref, error = message, volume = current.value.volume)
+        current.value = current.value.withoutOutput().copy(playing = false, buffering = false, error = message)
     }
 
     private fun dispatch(block: () -> Unit) {
@@ -218,53 +271,10 @@ internal class DesktopDeck(private val scope: CoroutineScope) : PlaybackSession 
 
 internal fun localAudioPath(uri: String) = if (uri.startsWith("file:", ignoreCase = true)) File(URI(uri)).toOkioPath() else null
 
-private fun PlaybackException.description(): String = when (code) {
+private fun PlaybackException.description(mode: OutputMode = OutputMode.STANDARD): String = when (code) {
     PlaybackErrorCode.ACCESS_DENIED -> text(Res.string.desktop_access_denied)
     PlaybackErrorCode.IO -> text(Res.string.desktop_file_unavailable)
     PlaybackErrorCode.UNSUPPORTED_FORMAT -> text(Res.string.desktop_unsupported_format)
     PlaybackErrorCode.DECODING -> text(Res.string.desktop_decode_failed)
-    PlaybackErrorCode.INTERNAL -> text(Res.string.desktop_play_failed)
-}
-
-private fun MPVHandle.positive(key: String): Int? = getPropertyLongOrNull(key)?.toInt()?.takeIf { it > 0 }
-
-private fun MPVHandle.streamFormat(source: AudioFormat?, selected: AudioFormat?): AudioFormat? {
-    val codec = getPropertyString("audio-codec-name") ?: getPropertyString("current-tracks/audio/codec") ?: return null
-    val hz = positive("audio-params/samplerate") ?: positive("current-tracks/audio/demux-samplerate")
-    val count = positive("audio-params/channel-count") ?: positive("current-tracks/audio/demux-channel-count")
-    val lossless = codec in setOf("flac", "alac", "ape", "truehd") || codec.startsWith("pcm_")
-    val quality = when {
-        lossless -> losslessQuality(hz)
-        selected?.quality == Quality.EFFICIENT -> Quality.EFFICIENT
-        selected?.quality == Quality.HIGH -> Quality.HIGH
-        else -> null
-    }
-    return AudioFormat(
-        quality = quality,
-        codec = if (codec.startsWith("pcm_")) "PCM" else codec.uppercase(),
-        sampleRate = hz,
-        bitDepth = source?.bitDepth?.takeIf { lossless },
-        bitrate = positive("current-tracks/audio/demux-bitrate") ?: source?.bitrate ?: positive("audio-bitrate"),
-        channels = count,
-        spatial = spatialLayout(count),
-        digitalMaster = selected?.digitalMaster,
-    )
-}
-
-private fun MPVHandle.outputFormat(): AudioFormat? {
-    val hz = positive("audio-out-params/samplerate") ?: return null
-    val count = positive("audio-out-params/channel-count")
-    val depth = when (getPropertyString("audio-out-params/format")?.removeSuffix("p")) {
-        "s16" -> 16
-        "s24" -> 24
-        "s32", "float" -> 32
-        "double" -> 64
-        else -> null
-    }
-    return AudioFormat(codec = "PCM", sampleRate = hz, bitDepth = depth, channels = count, spatial = spatialLayout(count))
-}
-
-private fun MPVHandle.route(): String? {
-    val device = getPropertyString("audio-device")?.takeUnless { it == "auto" }
-    return device ?: getPropertyString("current-ao")?.let { text(Res.string.desktop_default_output, it.uppercase()) }
+    PlaybackErrorCode.INTERNAL -> if (mode == OutputMode.EXCLUSIVE) text(Res.string.output_exclusive_unavailable) else text(Res.string.desktop_play_failed)
 }

@@ -402,7 +402,7 @@ fun PlayerProgressSection(
                 )
             },
             center = {
-                if (format != null && (modeHint.isNullOrBlank() || resolveInlinePlayerBadge(format) != null)) {
+                if (modeHint.isNullOrBlank() || resolveInlinePlayerBadge(format) != null) {
                     PlayerInlineQualityBadge(
                         format = format,
                         contentColor = palette.onBackgroundSubtle.copy(alpha = 0.80f),

@@ -94,6 +94,9 @@ import dev.mochiplay.applemusic.playback.PlaybackScope
 import dev.mochiplay.applemusic.playback.QualityTier
 import dev.mochiplay.provider.AccountService
 import dev.mochiplay.provider.Action
+import dev.mochiplay.i18n.Res
+import dev.mochiplay.i18n.apple_lossless_unavailable
+import dev.mochiplay.i18n.text
 import dev.mochiplay.provider.AudioFormat
 import dev.mochiplay.provider.AudioVariant
 import dev.mochiplay.provider.Availability
@@ -576,6 +579,7 @@ class AppleMusicProvider(
         vault.save(record)
         vault.removePending(email)
         liveAccounts.remove(accountId)?.let { old ->
+            streamServer.clearAccount(accountId)
             runCatching { manager.removeAccount(accountId) }
             old.client.close()
         }
@@ -1359,6 +1363,7 @@ class AppleMusicProvider(
             val preview = previewCache[track.id]
             if (!client.fairPlay.isReady) {
                 if (track.preview && !preview.isNullOrBlank()) {
+                    if (variant.requiresLossless) error(text(Res.string.apple_lossless_unavailable))
                     return registerLoopbackProxy(track.id, preview)
                 }
                 throw FairPlayException(
@@ -1368,8 +1373,11 @@ class AppleMusicProvider(
             }
             // Stream protected HLS/Classic assets lazily through LoopbackStreamServer so playback
             // starts immediately without downloading or holding the entire song in memory.
-            val streamUri = streamServer.resolve(client, track, variant)
-            return PlayTarget.File(streamUri)
+            return try {
+                streamServer.resolve(client, track, variant)
+            } catch (e: AppleLosslessUnavailable) {
+                throw IllegalStateException(text(Res.string.apple_lossless_unavailable), e)
+            }
         }
 
         override suspend fun preload(track: Track, variant: AudioVariant?) {

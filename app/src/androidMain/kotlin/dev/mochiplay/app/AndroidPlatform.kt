@@ -23,6 +23,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import dev.mochiplay.i18n.*
 import dev.mochiplay.provider.ImportedFile
+import dev.mochiplay.provider.OutputMode
 import dev.mochiplay.provider.PlaybackSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +41,11 @@ class AndroidPlatform(private val app: Application) : Platform {
     internal val playback = AndroidPlayback(app)
     internal val lyrics = if (Build.VERSION.SDK_INT >= 26) AndroidLyricPublisher() else null
     override val player: PlaybackSession get() = playback
+    override val outputModes = buildList {
+        add(OutputMode.STANDARD)
+        add(OutputMode.HIFI)
+        if (Build.VERSION.SDK_INT >= 34) add(OutputMode.EXCLUSIVE)
+    }
     override val filesDir: String = app.filesDir.absolutePath
     init { CoverCache.setCacheDir(File(app.filesDir, "covers").absolutePath) }
     private val documents = MusicDocuments(app)
