@@ -1,5 +1,7 @@
 package dev.mochiplay.provider.applemusic
 
+import dev.mochiplay.applemusic.fairplay.FairPlayException
+import dev.mochiplay.applemusic.internal.http.AmHttpException
 import dev.mochiplay.applemusic.internal.platform.AmLock
 import dev.mochiplay.applemusic.internal.platform.amLogError
 import dev.mochiplay.applemusic.internal.platform.amSynchronized
@@ -22,6 +24,21 @@ import kotlinx.coroutines.job
 
 internal class AppleLosslessUnavailable(cause: Throwable? = null) :
     IllegalStateException("Requested Apple Music lossless stream unavailable", cause)
+
+/** Only log known stage names, exception types and status codes, never request data. */
+internal fun logStreamFailure(stage: String, failure: Throwable? = null) {
+    val reason = generateSequence(failure) { it.cause }.take(5).joinToString("/") {
+        when (it) {
+            is AmHttpException -> "HTTP:${it.statusCode}"
+            is FairPlayException -> {
+                val status = it.serverStatus?.let { code -> ":$code" }.orEmpty()
+                "FairPlay:${it.code.name}$status"
+            }
+            else -> it::class.simpleName ?: "unknown"
+        }
+    }
+    amLogError("AppleMusicOpen stage=$stage cause=${reason.ifEmpty { "missing" }}")
+}
 
 internal val AudioVariant?.requiresLossless: Boolean
     get() = this?.format?.quality == Quality.LOSSLESS || this?.format?.quality == Quality.HI_RES
@@ -46,12 +63,18 @@ internal suspend fun <T : Any> prepareOnlineHls(variant: AudioVariant?, prepare:
         return null
     } catch (e: Exception) {
         currentCoroutineContext().ensureActive()
-        if (lossless) throw AppleLosslessUnavailable(e)
+        if (lossless) {
+            logStreamFailure("prepare", e)
+            throw AppleLosslessUnavailable(e)
+        }
         amLogError("Apple Music HLS unavailable, trying AAC: ${e::class.simpleName}")
         return null
     }
     currentCoroutineContext().ensureActive()
-    if (result == null && lossless) throw AppleLosslessUnavailable()
+    if (result == null && lossless) {
+        logStreamFailure("prepare")
+        throw AppleLosslessUnavailable()
+    }
     return result
 }
 

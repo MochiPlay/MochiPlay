@@ -1,7 +1,12 @@
 package dev.mochiplay.provider.applemusic
 
 import dev.mochiplay.applemusic.internal.http.AmHttpClient
+import dev.mochiplay.applemusic.internal.http.AmHttpException
 import dev.mochiplay.applemusic.internal.http.AmRequest
+import dev.mochiplay.applemusic.internal.http.KtorAmHttpClient
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
+import java.util.concurrent.atomic.AtomicInteger
 import dev.mochiplay.applemusic.internal.http.AmResponse
 import dev.mochiplay.applemusic.internal.platform.AmFile
 import dev.mochiplay.provider.AudioFormat
@@ -33,6 +38,56 @@ class AppleStreamSessionsTest {
     }
 
     private fun variant(quality: Quality) = AudioVariant("default", AudioFormat(quality, spatial = Spatial.STEREO))
+
+    @Test
+    fun coldReturnToLosslessReopensThePlaylistAfterTransientFailure() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val hits = AtomicInteger()
+        val denied = AtomicInteger()
+        val http = KtorAmHttpClient()
+        val pool = AppleStreamSessions(3) {}
+        val hls = HlsLosslessMaterializer(http, AmFile("."), decodeAlacToWav = false)
+        val requested = variant(Quality.HI_RES)
+        server.createContext("/") { exchange ->
+            exchange.use {
+                val song = it.requestURI.path
+                val status = when {
+                    song == "/A" && hits.incrementAndGet() == 2 -> 503
+                    song == "/denied" -> { denied.incrementAndGet(); 403 }
+                    else -> 200
+                }
+                val hz = if (song == "/A") 44100 else 96000
+                val bytes = "#EXTM3U\n#EXT-X-STREAM-INF:CODECS=\"alac\",SAMPLE-RATE=$hz\ntrack.m3u8\n".encodeToByteArray()
+                it.sendResponseHeaders(status, bytes.size.toLong())
+                it.responseBody.write(bytes)
+            }
+        }
+        server.start()
+        suspend fun select(song: String): Quality? {
+            pool.releaseMatching { it.trackId != song }
+            val key = AppleStreamKey("account", song, requested)
+            val url = "http://127.0.0.1:${server.address.port}/$song"
+            return pool.getOrPrepare(key, forPlayback = true) {
+                val selected = prepareOnlineHls(requested) {
+                    hls.selectStreamingAlac(hls.fetchPlaylist(url, "master"), url, Quality.HI_RES)
+                } ?: error("Unexpected AAC fallback")
+                Session(song, selected.streamFormat)
+            }.streamFormat?.quality
+        }
+        try {
+            assertEquals(Quality.LOSSLESS, select("A"))
+            assertEquals(Quality.HI_RES, select("B"))
+            assertEquals(Quality.LOSSLESS, select("A"))
+            assertEquals(3, hits.get())
+            val error = assertFailsWith<AppleLosslessUnavailable> { select("denied") }
+            assertEquals(403, generateSequence<Throwable>(error) { it.cause }.filterIsInstance<AmHttpException>().first().statusCode)
+            assertEquals(1, denied.get())
+        } finally {
+            pool.close()
+            http.close()
+            server.stop(0)
+        }
+    }
 
     @Test
     fun failedLosslessPreparationCannotCacheAacOrBlockImmediateRetry() = runBlocking {

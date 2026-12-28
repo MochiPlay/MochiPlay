@@ -1,7 +1,8 @@
 package dev.mochiplay.applemusic.fairplay
 
+import dev.mochiplay.applemusic.internal.platform.AmLock
 import dev.mochiplay.applemusic.internal.platform.amCurrentTimeMillis
-import dev.mochiplay.applemusic.internal.platform.ConcurrentMap
+import dev.mochiplay.applemusic.internal.platform.amSynchronized
 
 import dev.mochiplay.applemusic.amcore.KeyMaterial
 import dev.mochiplay.applemusic.amcore.unwrapCKCKeyMaterial
@@ -47,18 +48,42 @@ class PortedFairPlayEngine(
     ),
 ) : FairPlayEngine {
 
-    private data class Issued(
+    private class Issued(
         val keyUri: String,
         val adamId: String,
-        val accountId: String,
+        var accountId: String,
         val artifact: SPCArtifact,
+        val createdAtEpochSeconds: Long,
         var material: KeyMaterial? = null,
     )
 
-    private val issued = ConcurrentMap<String, Issued>()
+    private val lock = AmLock()
+    private val issuedByChallenge = linkedMapOf<String, Issued>()
 
-    private fun slotKey(accountId: String, adamId: String, keyUri: String): String =
-        "$accountId\u0000$adamId\u0000$keyUri"
+    private fun challengeKey(payload: ByteArray): String = hexEncode(sha256(payload))
+
+    private fun pruneIssuedLocked(nowSeconds: Long = nowEpochSeconds()) {
+        val iterator = issuedByChallenge.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next().value
+            if (nowSeconds - entry.createdAtEpochSeconds >= MAX_ISSUED_TTL_SECONDS) {
+                entry.material = null
+                iterator.remove()
+            }
+        }
+        while (issuedByChallenge.size > MAX_ISSUED_CHALLENGES) {
+            val oldest = issuedByChallenge.keys.firstOrNull() ?: break
+            issuedByChallenge.remove(oldest)?.material = null
+        }
+    }
+
+    private fun matchesAccount(entry: Issued, accountId: String): Boolean =
+        accountId.isBlank() || entry.accountId.isBlank() || entry.accountId == accountId
+
+    private fun matchesDescriptor(entry: Issued, descriptor: ContentKeyDescriptor, keyUri: String, accountId: String): Boolean =
+        entry.keyUri == keyUri &&
+            matchesAccount(entry, accountId) &&
+            (descriptor.adamId.isBlank() || entry.adamId == descriptor.adamId)
 
     override fun isConfigured(): Boolean = identity != null
 
@@ -113,14 +138,21 @@ class PortedFairPlayEngine(
                 cause = e,
             )
         }
-        val accountKey = descriptor.assetId.ifBlank { descriptor.keyUri }
-        issued[slotKey("", descriptor.adamId, descriptor.keyUri)] = Issued(
-            keyUri = descriptor.keyUri,
-            adamId = descriptor.adamId,
-            accountId = "",
-            artifact = artifact,
-        )
-        issued[slotKey("", accountKey, descriptor.keyUri)]?.let { /* keep exact descriptor slot */ }
+        val nowSec = nowEpochSeconds()
+        val cKey = challengeKey(artifact.Data)
+        amSynchronized(lock) {
+            pruneIssuedLocked(nowSec)
+            // Re-insert so the most recently issued SPC stays at the tail of the bounded LRU.
+            issuedByChallenge.remove(cKey)
+            issuedByChallenge[cKey] = Issued(
+                keyUri = descriptor.keyUri,
+                adamId = descriptor.adamId,
+                accountId = "",
+                artifact = artifact,
+                createdAtEpochSeconds = nowSec,
+            )
+            pruneIssuedLocked(nowSec)
+        }
         return SpcChallenge(
             payload = artifact.Data,
             assetId = descriptor.assetId,
@@ -130,13 +162,17 @@ class PortedFairPlayEngine(
     }
 
     /** Returns the session materials retained for the last SPC produced for [descriptor], if any. */
-    fun materialsFor(accountId: String, descriptor: ContentKeyDescriptor): SPCMaterials? =
-        issued[slotKey(accountId, descriptor.adamId, descriptor.keyUri)]?.artifact?.Materials
-            ?: issued[slotKey(accountId, descriptor.assetId.ifBlank { descriptor.keyUri }, descriptor.keyUri)]?.artifact?.Materials
-            ?: issued[slotKey("", descriptor.adamId, descriptor.keyUri)]?.artifact?.Materials
-            ?: issued.values.lastOrNull {
+    fun materialsFor(accountId: String, descriptor: ContentKeyDescriptor): SPCMaterials? = amSynchronized(lock) {
+        pruneIssuedLocked()
+        val assetId = descriptor.assetId.ifBlank { descriptor.keyUri }
+        val entries = issuedByChallenge.values.toList()
+        entries.lastOrNull { it.accountId == accountId && it.adamId == descriptor.adamId && it.keyUri == descriptor.keyUri }
+            ?: entries.lastOrNull { it.accountId == accountId && it.adamId == assetId && it.keyUri == descriptor.keyUri }
+            ?: entries.lastOrNull { it.accountId.isBlank() && it.adamId == descriptor.adamId && it.keyUri == descriptor.keyUri }
+            ?: entries.lastOrNull {
                 it.keyUri == descriptor.keyUri && (descriptor.assetId.isBlank() || it.adamId == descriptor.assetId)
-            }?.artifact?.Materials
+            }
+    }?.artifact?.Materials
 
     override suspend fun acquireLicense(
         descriptor: ContentKeyDescriptor,
@@ -173,22 +209,19 @@ class PortedFairPlayEngine(
             )
         }
         if (response.payload.isNotEmpty()) {
-            val slot = issued.keys.firstOrNull { key ->
-                val it = issued[key] ?: return@firstOrNull false
-                it.keyUri == (descriptor.keyUri.ifBlank { challenge.keyUri }) &&
-                    (accountId.isBlank() || it.accountId.isBlank() || it.accountId == accountId) &&
-                    (descriptor.adamId.isBlank() || it.adamId == descriptor.adamId)
-            }
-            val entry = slot?.let { issued[it] } ?: throw FairPlayException(
+            val keyUri = descriptor.keyUri.ifBlank { challenge.keyUri }
+            val cKey = challengeKey(challenge.payload)
+            val entry = amSynchronized(lock) {
+                pruneIssuedLocked()
+                issuedByChallenge[cKey]?.takeIf {
+                    matchesDescriptor(it, descriptor, keyUri, accountId)
+                }?.also {
+                    if (it.accountId.isBlank() && accountId.isNotBlank()) it.accountId = accountId
+                }
+            } ?: throw FairPlayException(
                 FairPlayErrorCode.INVALID_REQUEST,
                 "No SPC session materials are retained for this license request.",
             )
-            if (entry.accountId.isBlank()) {
-                // Re-key the entry under the real account so releaseLicenses can isolate accounts.
-                val key = slotKey(accountId, entry.adamId, entry.keyUri)
-                issued.remove(slot)
-                issued[key] = entry.copy(accountId = accountId)
-            }
             val materials = entry.artifact.Materials
             try {
                 val material = unwrapCKCKeyMaterial(
@@ -198,10 +231,13 @@ class PortedFairPlayEngine(
                     materials.SK,
                     entry.keyUri,
                 )
-                entry.material = material
-                val key = slotKey(accountId, entry.adamId, entry.keyUri)
-                issued[key]?.material = material
+                amSynchronized(lock) { entry.material = material }
             } catch (e: Exception) {
+                amSynchronized(lock) {
+                    if (issuedByChallenge[cKey] === entry) {
+                        issuedByChallenge.remove(cKey)?.material = null
+                    }
+                }
                 throw FairPlayException(
                     FairPlayErrorCode.INVALID_REQUEST,
                     "CKC response could not be validated: ${e.message ?: e::class.simpleName}",
@@ -223,13 +259,23 @@ class PortedFairPlayEngine(
         challenge: SpcChallenge? = null,
     ): KeyMaterial {
         val keyUri = descriptor.keyUri.ifBlank { challenge?.keyUri.orEmpty() }
-        val entry = issued.values.lastOrNull {
-            it.keyUri == keyUri && (accountId.isBlank() || it.accountId.isBlank() || it.accountId == accountId)
-        } ?: throw FairPlayException(
+        val cKey = challenge?.let { challengeKey(it.payload) }
+        val (entry, cached) = amSynchronized(lock) {
+            pruneIssuedLocked()
+            val matched = if (cKey != null) {
+                issuedByChallenge[cKey]?.takeIf { matchesDescriptor(it, descriptor, keyUri, accountId) }
+            } else {
+                issuedByChallenge.values.toList().lastOrNull {
+                    it.keyUri == keyUri && matchesAccount(it, accountId)
+                }
+            }
+            matched to matched?.material?.clone()
+        }
+        if (entry == null) throw FairPlayException(
             FairPlayErrorCode.INVALID_REQUEST,
             "No SPC session materials are retained for this license.",
         )
-        entry.material?.let { return it.clone() }
+        cached?.let { return it }
         if (response.payload.isEmpty()) throw FairPlayException(
             FairPlayErrorCode.LICENSE_DENIED,
             "License response contains no CKC payload.",
@@ -239,13 +285,21 @@ class PortedFairPlayEngine(
         val material = try {
             unwrapCKCKeyMaterial(response.payload, materials.R1, materials.AntiReplaySeed, materials.SK, entry.keyUri)
         } catch (e: Exception) {
+            amSynchronized(lock) {
+                if (cKey != null && issuedByChallenge[cKey] === entry) {
+                    issuedByChallenge.remove(cKey)?.material = null
+                }
+            }
             throw FairPlayException(
                 FairPlayErrorCode.INVALID_REQUEST,
                 "CKC response could not be unwrapped: ${e.message ?: e::class.simpleName}",
                 cause = e,
             )
         }
-        entry.material = material
+        amSynchronized(lock) {
+            if (entry.accountId.isBlank() && accountId.isNotBlank()) entry.accountId = accountId
+            entry.material = material
+        }
         return material.clone()
     }
 
@@ -254,10 +308,12 @@ class PortedFairPlayEngine(
      * for [descriptor]. A shorter trailing fragment is left unchanged.
      */
     fun decryptSample(descriptor: ContentKeyDescriptor, sample: ByteArray, accountId: String = ""): Boolean {
-        val entry = issued.values.lastOrNull {
-            it.keyUri == descriptor.keyUri && (accountId.isBlank() || it.accountId.isBlank() || it.accountId == accountId)
+        val material = amSynchronized(lock) {
+            pruneIssuedLocked()
+            issuedByChallenge.values.toList().lastOrNull {
+                it.keyUri == descriptor.keyUri && matchesAccount(it, accountId)
+            }?.material?.clone()
         } ?: return false
-        val material = entry.material ?: return false
         material.key.decryptSample(sample)
         return true
     }
@@ -291,21 +347,30 @@ class PortedFairPlayEngine(
     }
 
     override suspend fun releaseLicenses(accountId: String, adamId: String?) {
-        val toRemove = ArrayList<String>()
-        for (entry in issued.entries) {
-            val value = entry.value
-            val accountMatches = value.accountId == accountId || value.accountId.isBlank()
-            val trackMatches = adamId == null || value.adamId == adamId || value.keyUri == adamId
-            if (accountMatches && trackMatches) {
-                value.material = null
-                toRemove.add(entry.key)
+        amSynchronized(lock) {
+            val iterator = issuedByChallenge.entries.iterator()
+            while (iterator.hasNext()) {
+                val value = iterator.next().value
+                val accountMatches = accountId.isBlank() || value.accountId == accountId
+                val trackMatches = adamId == null || value.adamId == adamId || value.keyUri == adamId
+                if (accountMatches && trackMatches) {
+                    value.material = null
+                    iterator.remove()
+                }
             }
         }
-        toRemove.forEach { issued.remove(it) }
     }
 
     override fun close() {
-        issued.clear()
+        amSynchronized(lock) {
+            issuedByChallenge.values.forEach { it.material = null }
+            issuedByChallenge.clear()
+        }
+    }
+
+    private companion object {
+        const val MAX_ISSUED_CHALLENGES = 64
+        const val MAX_ISSUED_TTL_SECONDS = 10 * 60L
     }
 }
 

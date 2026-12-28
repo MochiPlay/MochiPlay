@@ -18,7 +18,9 @@ import dev.mochiplay.applemusic.hls.parseAlacAudioGroup
 import dev.mochiplay.applemusic.hls.parseMasterPlaylist
 import dev.mochiplay.applemusic.internal.http.AmHttpClient
 import dev.mochiplay.applemusic.internal.http.AmRequest
+import dev.mochiplay.applemusic.internal.http.MediaHttp
 import dev.mochiplay.applemusic.internal.http.RequestOptions
+import dev.mochiplay.applemusic.schedule.retry
 import dev.mochiplay.applemusic.mp4.CbcsDecrypter
 import dev.mochiplay.applemusic.mp4.InitEncryption
 import dev.mochiplay.applemusic.mp4.ProgressiveMuxOptions
@@ -130,8 +132,12 @@ internal class HlsLosslessMaterializer(
         val engine = client.fairPlay.engine as? PortedFairPlayEngine ?: return null
         if (!engine.isConfigured()) return null
 
-        val masterUrl = resolveEnhancedHlsUrl(client, engine, track.id, checkSongTiers = variant.requiresLossless) ?: return null
-        val masterBody = fetchBytes(masterUrl, null).decodeToString()
+        val masterUrl = resolveEnhancedHlsUrl(client, engine, track.id, checkSongTiers = variant.requiresLossless)
+        if (masterUrl == null) {
+            logStreamFailure("master-url")
+            return null
+        }
+        val masterBody = fetchPlaylist(masterUrl, "master")
         val selectedUri: String
         val streamFormat: AudioFormat?
         if (wantDolby) {
@@ -140,19 +146,26 @@ internal class HlsLosslessMaterializer(
             selectedUri = dolby.uri
             streamFormat = null
         } else {
-            val selected = selectStreamingAlac(masterBody, masterUrl, quality) ?: return null
+            val selected = selectStreamingAlac(masterBody, masterUrl, quality)
+            if (selected == null) {
+                logStreamFailure("alac-rendition")
+                return null
+            }
             selectedUri = selected.uri
             streamFormat = selected.streamFormat
         }
 
-        val playlistText = fetchBytes(selectedUri, null).decodeToString()
+        val playlistText = fetchPlaylist(selectedUri, "playlist")
         val playlist = parseFpsPlaylist(playlistText, selectedUri)
-        if (playlist.initUri.isBlank() || playlist.segments.isEmpty()) return null
+        if (playlist.initUri.isBlank() || playlist.segments.isEmpty()) {
+            logStreamFailure("playlist-structure")
+            return null
+        }
 
         // Fetch the tiny init segment and FairPlay certificate concurrently.
         val (initBytes, cert) = coroutineScope {
             val initDeferred = async { fetchBytes(playlist.initUri, playlist.initRange) }
-            val certDeferred = async { engine.fetchCertificate(client.accountId) }
+            val certDeferred = async { runFpsStage("fps-cert") { engine.fetchCertificate(client.accountId) } }
             initDeferred.await() to certDeferred.await()
         }
         val parsedInit = parseAndClearInit(initBytes)
@@ -163,9 +176,13 @@ internal class HlsLosslessMaterializer(
             val kUri = seg.keyUri
             if (kUri.isBlank() || kUri in keysByUri) continue
             val desc = ContentKeyDescriptor(keyUri = kUri, adamId = track.id, assetId = track.id)
-            val challenge = engine.createSpcChallenge(desc, cert)
-            val ckc = engine.acquireLicense(desc, challenge, client.accountId, client.storefront)
-            val material = engine.unwrapLicense(desc, ckc, client.accountId, challenge)
+            val challenge = runFpsStage("fps-spc") { engine.createSpcChallenge(desc, cert) }
+            val ckc = runFpsStage("fps-license") {
+                engine.acquireLicense(desc, challenge, client.accountId, client.storefront)
+            }
+            val material = runFpsStage("fps-unwrap") {
+                engine.unwrapLicense(desc, ckc, client.accountId, challenge)
+            }
             keysByUri[kUri] = RawKeyMaterial(material.key.keyBytes(), material.key.ivBytes())
         }
 
@@ -393,7 +410,10 @@ internal class HlsLosslessMaterializer(
             val url = ext?.get("enhancedHls")?.jsonPrimitive?.content?.takeIf { it.startsWith("https://", true) }
             if (url == null && checkSongTiers && catalogOffersOnlyLossyStereo(attrs)) throw AacOnlyRendition()
             url
-        }.onFailure { if (it is CancellationException || it is AacOnlyRendition) throw it }.getOrNull()
+        }.onFailure {
+            if (it is CancellationException || it is AacOnlyRendition) throw it
+            if (checkSongTiers) logStreamFailure("catalog", it)
+        }.getOrNull()
         if (!fromAmp.isNullOrBlank()) return fromAmp
 
         return runCatching {
@@ -429,15 +449,19 @@ internal class HlsLosslessMaterializer(
         }
 
         // Acquire one FairPlay license per distinct skd:// key URI referenced by the track.
-        val cert = engine.fetchCertificate(client.accountId)
+        val cert = runFpsStage("fps-cert") { engine.fetchCertificate(client.accountId) }
         val keysByUri = LinkedHashMap<String, RawKeyMaterial>()
         for (seg in playlist.segments) {
             val kUri = seg.keyUri
             if (kUri.isBlank() || kUri in keysByUri) continue
             val desc = ContentKeyDescriptor(keyUri = kUri, adamId = track.id, assetId = track.id)
-            val challenge = engine.createSpcChallenge(desc, cert)
-            val ckc = engine.acquireLicense(desc, challenge, client.accountId, client.storefront)
-            val material = engine.unwrapLicense(desc, ckc, client.accountId, challenge)
+            val challenge = runFpsStage("fps-spc") { engine.createSpcChallenge(desc, cert) }
+            val ckc = runFpsStage("fps-license") {
+                engine.acquireLicense(desc, challenge, client.accountId, client.storefront)
+            }
+            val material = runFpsStage("fps-unwrap") {
+                engine.unwrapLicense(desc, ckc, client.accountId, challenge)
+            }
             keysByUri[kUri] = RawKeyMaterial(material.key.keyBytes(), material.key.ivBytes())
         }
 
@@ -604,6 +628,25 @@ internal class HlsLosslessMaterializer(
         return dev.mochiplay.applemusic.internal.http.resolveAmHttpUrl(baseUrl, clean)
     }
 
+    private inline fun <T> runFpsStage(stage: String, block: () -> T): T = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        logStreamFailure(stage, e)
+        throw e
+    }
+
+    internal suspend fun fetchPlaylist(url: String, stage: String): String = try {
+        // Retry just the idempotent GET, never the whole preparation or a failed quality selection.
+        retry(maxRetries = 1) { fetchBytes(url, null) }.decodeToString()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        logStreamFailure(stage, e)
+        throw e
+    }
+
     private suspend fun fetchBytes(url: String, range: HlsByteRange?): ByteArray {
         val headers = if (range != null && range.length > 0L) {
             mapOf("Range" to "bytes=${range.offset}-${range.offset + range.length - 1}")
@@ -625,10 +668,8 @@ internal class HlsLosslessMaterializer(
         )
         val resp = http.execute(req)
         try {
-            if (resp.statusCode !in 200..299) {
-                error("hls-alac: HTTP ${resp.statusCode} fetching media")
-            }
-            return resp.readAllBytes()
+            if (!resp.isSuccessful) throw MediaHttp.failure(resp)
+            return resp.readCancellable()
         } finally {
             resp.close()
         }
