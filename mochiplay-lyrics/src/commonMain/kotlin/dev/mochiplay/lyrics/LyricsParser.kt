@@ -31,6 +31,8 @@ object LyricsParser {
     /**
      * Parse once per source revision. Sidecars are matched by exact timestamp and occurrence,
      * or line order for plain text. No time-proximity heuristic is applied to the main sheet.
+     * [preserveWordSpacing] keeps timed whitespace and covers the full line for consumers
+     * that derive character offsets by concatenating words rather than using the UI ranges.
      */
     fun parse(
         text: String,
@@ -41,6 +43,7 @@ object LyricsParser {
         translation: String? = null,
         romanization: String? = null,
         preferredLanguage: String? = null,
+        preserveWordSpacing: Boolean = false,
     ): LyricsDocument {
         val sheet = read(text, format, preferredLanguage)
         val duration = durationMs?.takeIf { it > 0 } ?: sheet.durationMs?.takeIf { it > 0 }
@@ -70,7 +73,7 @@ object LyricsParser {
                         text = cue.text,
                         startMs = start?.coerceAtLeast(0),
                         endMs = end,
-                        words = if (start != null && end != null) cue.words(start.coerceAtLeast(0), end) else emptyList(),
+                        words = if (start != null && end != null) cue.words(start.coerceAtLeast(0), end, preserveWordSpacing) else emptyList(),
                         language = lyricsLanguage(cue.text, cue.language, cjk),
                         agent = cue.agent,
                         side = if (cue.agent != null && agents.indexOf(cue.agent) % 2 == 1) LyricsSide.Right else LyricsSide.Left,
@@ -197,7 +200,7 @@ private fun IntArray.lowerBound(value: Int): Int {
     return low
 }
 
-private fun Cue.words(startMs: Long, endMs: Long): List<LyricsWord> {
+private fun Cue.words(startMs: Long, endMs: Long, preserveWordSpacing: Boolean): List<LyricsWord> {
     if (spans.isEmpty()) return emptyList()
     val boundaries = graphemeBoundaries(text)
     return buildList {
@@ -207,13 +210,23 @@ private fun Cue.words(startMs: Long, endMs: Long): List<LyricsWord> {
             if (endTime <= startTime || endTime == Long.MAX_VALUE) continue
             var from = span.start
             var to = span.end
-            while (from < to && text[from].isWhitespace()) from++
-            while (to > from && text[to - 1].isWhitespace()) to--
-            if (from == to) continue
+            if (!preserveWordSpacing) {
+                while (from < to && text[from].isWhitespace()) from++
+                while (to > from && text[to - 1].isWhitespace()) to--
+                if (from == to) continue
+            }
             // A timing mark inside a combining sequence must not split that grapheme.
-            val first = boundaries.lowerBound(from)
+            // Include untimed separators before this span without adding synthetic timestamps.
+            val first = if (preserveWordSpacing) lastOrNull()?.endGrapheme ?: 0 else boundaries.lowerBound(from)
             val last = boundaries.lowerBound(to)
             if (first < last) add(LyricsWord(startTime, endTime, boundaries[first], boundaries[last], first, last))
+        }
+        if (preserveWordSpacing && isNotEmpty()) {
+            val tail = last()
+            if (tail.endOffset < text.length) {
+                this[lastIndex] = LyricsWord(tail.startMs, tail.endMs, tail.startOffset, text.length,
+                    tail.startGrapheme, boundaries.lastIndex)
+            }
         }
     }
 }

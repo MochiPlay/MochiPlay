@@ -98,6 +98,7 @@ internal class AndroidLyricPublisher {
                 translation = raw.translation,
                 romanization = raw.romanization,
                 preferredLanguage = language,
+                preserveWordSpacing = true,
             )
             val lines = document.lines.mapNotNull { line ->
                 val start = line.startMs ?: return@mapNotNull null
