@@ -1,5 +1,6 @@
 package dev.mochiplay.app
 
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.media.MediaRouter2
@@ -12,6 +13,8 @@ import androidx.annotation.RequiresApi
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -23,20 +26,37 @@ import androidx.media3.exoplayer.audio.AudioSink
 import dev.mochiplay.i18n.*
 import dev.mochiplay.provider.PlayRequest
 import dev.mochiplay.provider.PlayTarget
-import dev.mochiplay.provider.PlaybackSession
 import dev.mochiplay.provider.PlaybackState
 import dev.mochiplay.provider.Transport
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+@OptIn(UnstableApi::class)
+internal fun newPlaybackPlayer(context: Context): ExoPlayer {
+    val attributes = AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
+    return ExoPlayer.Builder(context)
+        .setAudioAttributes(attributes, true)
+        .setHandleAudioBecomingNoisy(true)
+        .setWakeMode(C.WAKE_MODE_LOCAL)
+        .build()
+}
 
 /** Service-owned ExoPlayer, with a process-owned transport so Activity replacement never interrupts music. */
 @OptIn(UnstableApi::class)
-internal class AndroidPlayback(private val context: Context) : PlaybackSession, Player.Listener {
+internal class AndroidPlayback(private val context: Context) : CrossfadePlayback, Player.Listener {
     private val service = Intent(context, MochiPlaybackService::class.java)
     private val main = Handler(Looper.getMainLooper())
     private val snapshot = MutableStateFlow(PlaybackState())
     override val state = snapshot.asStateFlow()
+    private val fading = MutableStateFlow<dev.mochiplay.provider.MediaRef?>(null)
+    override val outgoingRef = fading.asStateFlow()
     override var onTransport: (Transport) -> Unit = {}
     var exo by mutableStateOf<ExoPlayer?>(null)
         private set
@@ -44,6 +64,9 @@ internal class AndroidPlayback(private val context: Context) : PlaybackSession, 
     private var serial = 0L
     private var audioTrack: AudioSink.AudioTrackConfig? = null
     private var routes: Routes? = null
+    private var replacePlayer: ((ExoPlayer) -> Unit)? = null
+    private var transition: Transition? = null
+    internal val transitionVolume: Float? get() = if (transition == null) null else state.value.volume
 
     private val mixer = object : AnalyticsListener {
         override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime, audioTrackConfig: AudioSink.AudioTrackConfig) {
@@ -57,20 +80,27 @@ internal class AndroidPlayback(private val context: Context) : PlaybackSession, 
         override fun run() {
             val player = exo ?: return
             publish(player)
-            if (player.isPlaying) main.postDelayed(this, 150)
+            if (player === exo && player.isPlaying) main.postDelayed(this, 150)
         }
     }
 
-    internal fun attach(player: ExoPlayer) {
+    private fun observe(player: ExoPlayer) {
         exo = player
-        player.volume = state.value.volume
         player.addListener(this)
         player.addAnalyticsListener(mixer)
-        if (Build.VERSION.SDK_INT >= 30) routes = Routes(context) { publish(player) }
+    }
+
+    internal fun attach(player: ExoPlayer, replace: (ExoPlayer) -> Unit) {
+        replacePlayer = replace
+        player.volume = state.value.volume
+        observe(player)
+        if (Build.VERSION.SDK_INT >= 30) routes = Routes(context) { exo?.let(::publish) }
         request?.let { prepare(player, it) }
     }
 
     internal fun detach(player: ExoPlayer) {
+        replacePlayer = null
+        finishTransition()
         main.removeCallbacks(clock)
         player.removeListener(this)
         player.removeAnalyticsListener(mixer)
@@ -81,12 +111,33 @@ internal class AndroidPlayback(private val context: Context) : PlaybackSession, 
         snapshot.value = state.value.copy(playing = false, buffering = false, route = null, output = null)
     }
 
+    override suspend fun warmStart(target: PlayTarget.File) {
+        val uri = Uri.parse(target.uri)
+        if (uri.scheme != ContentResolver.SCHEME_FILE && uri.scheme != ContentResolver.SCHEME_CONTENT) return
+        // Leave the bytes in the OS page cache, not in a second player or an app cache.
+        checkNotNull(context.contentResolver.openInputStream(uri)).use { stream ->
+            val buffer = ByteArray(16 * 1024)
+            var left = 256 * 1024
+            while (left > 0) {
+                currentCoroutineContext().ensureActive()
+                val count = stream.read(buffer, 0, minOf(buffer.size, left))
+                if (count <= 0) break
+                left -= count
+            }
+        }
+    }
+
     override fun load(request: PlayRequest) {
+        finishTransition()
         if (request.target !is PlayTarget.File) {
             stop()
             snapshot.value = state.value.copy(ref = request.track.ref, error = text(Res.string.android_provider_player_required))
             return
         }
+        start(request)
+    }
+
+    private fun start(request: PlayRequest) {
         this.request = request
         serial++
         snapshot.value = PlaybackState(ref = request.track.ref, volume = state.value.volume,
@@ -120,19 +171,114 @@ internal class AndroidPlayback(private val context: Context) : PlaybackSession, 
                 track.video -> MediaMetadata.MEDIA_TYPE_VIDEO
                 else -> MediaMetadata.MEDIA_TYPE_MUSIC
             }).build()
+        val uriText = (item.target as PlayTarget.File).uri
+        val cleanPath = uriText.substringBefore('?')
+        val mimeType = when {
+            cleanPath.endsWith(".m3u8", ignoreCase = true) -> androidx.media3.common.MimeTypes.APPLICATION_M3U8
+            cleanPath.endsWith(".wav", ignoreCase = true) -> androidx.media3.common.MimeTypes.AUDIO_WAV
+            else -> null
+        }
         val media = MediaItem.Builder().setMediaId(serial.toString())
-            .setUri((item.target as PlayTarget.File).uri).setMediaMetadata(metadata).build()
+            .setUri(uriText)
+            .apply { if (mimeType != null) setMimeType(mimeType) }
+            .setMediaMetadata(metadata).build()
         player.setMediaItem(media, item.startMs.coerceAtLeast(0))
         player.playWhenReady = item.autoplay
         player.prepare()
     }
 
+    override fun crossfade(request: PlayRequest, durationMs: Long) {
+        val old = exo
+        val replace = replacePlayer
+        if (old == null || replace == null || !old.isPlaying || !request.autoplay ||
+            request.target !is PlayTarget.File || durationMs <= 0) return load(request)
+
+        finishTransition()
+        val next = newPlaybackPlayer(context)
+        next.volume = 0f
+        // Only the incoming player handles audio focus. The tail follows its pauses and suppression.
+        old.setAudioAttributes(old.audioAttributes, false)
+        old.removeAnalyticsListener(mixer)
+        audioTrack = null
+        main.removeCallbacks(clock)
+        transition = Transition(old, next, request.startMs.coerceAtLeast(0), durationMs)
+        fading.value = state.value.ref
+        observe(next)
+        try {
+            start(request)
+        } catch (e: Exception) {
+            finishTransition()
+            throw e
+        } finally {
+            // Keep service ownership in sync even if preparation throws synchronously.
+            replace(next)
+        }
+    }
+
+    private inner class Transition(
+        val outgoing: ExoPlayer,
+        val incoming: ExoPlayer,
+        val startMs: Long,
+        val durationMs: Long
+    ) : Runnable {
+        private var progress = 0f
+
+        fun sync() {
+            main.removeCallbacks(this)
+            outgoing.playWhenReady = incoming.playWhenReady &&
+                incoming.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+            if (incoming.isPlaying) run()
+        }
+
+        override fun run() {
+            if (!incoming.isPlaying) return
+            // Media time freezes while paused or buffering. Account for time spent opening the new file.
+            val elapsed = (incoming.currentPosition - startMs).coerceAtLeast(0)
+            val remaining = outgoing.duration.takeIf { it > 0 }?.minus(outgoing.currentPosition)
+            if (elapsed >= durationMs || (remaining != null && remaining <= 0)) return finishTransition()
+            val window = if (remaining == null) durationMs else minOf(durationMs, elapsed + remaining)
+            progress = (elapsed.toFloat() / window).coerceAtLeast(progress)
+            applyGains()
+            main.postDelayed(this, 25)
+        }
+
+        fun applyGains() {
+            val angle = progress * PI / 2
+            val volume = state.value.volume
+            incoming.volume = volume * sin(angle).toFloat()
+            outgoing.volume = volume * cos(angle).toFloat()
+        }
+    }
+
+    override fun finishTransition() {
+        val fade = transition ?: run {
+            fading.value = null
+            return
+        }
+        transition = null
+        fading.value = null
+        main.removeCallbacks(fade)
+        fade.outgoing.removeListener(this)
+        fade.outgoing.volume = 0f
+        fade.incoming.volume = state.value.volume
+        fade.outgoing.release()
+    }
+
     override fun onEvents(player: Player, events: Player.Events) {
+        if (transition != null && events.size() == 1 && events.contains(Player.EVENT_VOLUME_CHANGED)) return
         val current = exo ?: return
+        if (player === transition?.outgoing) {
+            if (player.playbackState == Player.STATE_ENDED || player.playerError != null) finishTransition()
+            return
+        }
         if (player !== current || request == null) return
+        if (player.playbackState == Player.STATE_ENDED || player.playbackState == Player.STATE_IDLE) {
+            finishTransition()
+        } else transition?.sync()
         main.removeCallbacks(clock)
         clock.run()
-        if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_ENDED) {
+        if (player === exo && player.currentMediaItem?.mediaId == serial.toString() &&
+            events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_ENDED) {
             onTransport(Transport.ENDED)
         }
     }
@@ -150,7 +296,7 @@ internal class AndroidPlayback(private val context: Context) : PlaybackSession, 
             durationMs = player.duration.takeIf { it > 0 } ?: item.track.durationMs,
             playing = player.isPlaying, buffering = player.playbackState == Player.STATE_BUFFERING,
             ended = player.playbackState == Player.STATE_ENDED,
-            volume = player.volume, rate = player.playbackParameters.speed,
+            volume = transitionVolume ?: player.volume, rate = player.playbackParameters.speed,
             format = if (ready) player.audioFormat?.streamInfo(sourceFormat) ?: localFormat else null,
             output = if (ready) audioTrack?.mixerInfo() else null,
             route = if (Build.VERSION.SDK_INT >= 30) routes?.name else null,
@@ -180,12 +326,14 @@ internal class AndroidPlayback(private val context: Context) : PlaybackSession, 
 
     override fun pause() {
         request = request?.copy(autoplay = false)
+        transition?.outgoing?.pause()
         exo?.pause()
     }
 
     override fun seek(positionMs: Long) {
         val item = request ?: return
         if (item.track.live) return
+        finishTransition()
         val target = positionMs.coerceAtLeast(0)
         if (exo == null) request = item.copy(startMs = target)
         else exo?.seekTo(target)
@@ -195,10 +343,11 @@ internal class AndroidPlayback(private val context: Context) : PlaybackSession, 
     override fun volume(value: Float) {
         val volume = value.coerceIn(0f, 1f)
         snapshot.value = state.value.copy(volume = volume)
-        exo?.volume = volume
+        transition?.applyGains() ?: exo?.setVolume(volume)
     }
 
     override fun stop() {
+        finishTransition()
         request = null
         main.removeCallbacks(clock)
         exo?.stop()

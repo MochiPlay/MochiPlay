@@ -49,8 +49,6 @@ internal fun Friends(store: AppStore, bottom: Dp) {
     var clearQueue by remember { mutableStateOf(false) }
     var block by remember { mutableStateOf<Person?>(null) }
     val inset = Modifier.padding(horizontal = m.edge)
-    val trailingEnd = (m.edge - 13.dp).coerceAtLeast(0.dp)
-    val rowInset = Modifier.padding(start = m.edge, end = trailingEnd)
     Column(Modifier.fillMaxSize()) {
         TopLine(store) {
             if (store.can(Action.SOCIAL)) {
@@ -78,7 +76,7 @@ internal fun Friends(store: AppStore, bottom: Dp) {
             if (listening.isNotEmpty()) item {
                 Shelf(text(Res.string.lists_friends_listening), listening.size, m.square) { i ->
                     val (person, track) = listening[i]
-                    Column(Modifier.clip(RoundedCornerShape(10.dp)).browseClick(menu = { store.menu(track) }) { store.play(track) }) {
+                    Column(Modifier.clip(RoundedCornerShape(10.dp)).browseClick(menu = { store.menu(track) }) { store.play(track) }.padding(5.dp)) {
                         Box {
                             Art(track.cover, Modifier.fillMaxWidth().aspectRatio(1f), 10.dp)
                             if (person.avatar != null) Art(person.avatar, Modifier.align(Alignment.BottomStart).padding(8.dp)
@@ -109,7 +107,7 @@ internal fun Friends(store: AppStore, bottom: Dp) {
                         Toggle(text(Res.string.lists_listen_together), c.sharing) { store.social(Action.GROUP_PLAY, "", it.toString()) }
                     }
                     if (!c.sharing) Label(text(Res.string.lists_group_description), inset, 15, muted, lines = 3)
-                    else Row(rowInset.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    else Row(inset.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                         Label(text(Res.string.lists_shared_queue), Modifier.weight(1f), 17, weight = FontWeight.SemiBold)
                         if (queue.isNotEmpty()) IconAction("play", text(Res.string.lists_play_shared_queue), tint = accent) { store.play(queue.first(), queue) }
                         IconAction("add", text(Res.string.lists_add_music), tint = accent) { addMusic = true }
@@ -118,13 +116,12 @@ internal fun Friends(store: AppStore, bottom: Dp) {
                 }
                 if (c.sharing) {
                     itemsIndexed(queue) { index, track ->
-                        Row(rowInset.fillMaxWidth().heightIn(min = 62.dp), verticalAlignment = Alignment.CenterVertically) {
-                            TrackInfo(track, Modifier.weight(1f).browseClick(menu = { store.menu(track) }) {
-                                store.play(track, queue, index)
-                            }, store.current?.id == track.id && (store.queue != queue || store.queueIndex == index))
+                        BrowseRow(edge = m.edge, minHeight = 62.dp,
+                            interaction = Modifier.browseClick(menu = { store.menu(track) }) { store.play(track, queue, index) },
+                            dividerStart = trackTitleInset.takeIf { index < queue.lastIndex }) {
+                            TrackInfo(track, Modifier.weight(1f), store.current?.id == track.id && (store.queue != queue || store.queueIndex == index))
                             IconAction("remove-circle", text(Res.string.lists_remove_from_queue), tint = muted) { store.social(Action.GROUP_PLAY, track.id, "remove") }
                         }
-                        MochiHorizontalDivider(Modifier.padding(start = m.edge + 56.dp, end = m.edge), Dp.Hairline, hairline)
                     }
                     if (queue.isEmpty()) item {
                         MusicButton(text(Res.string.lists_add_music), { addMusic = true },

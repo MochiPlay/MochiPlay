@@ -7,6 +7,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
+import dev.mochiplay.app.RefreshPageBackdropOnChange
 import ui.feice.mochi.anim.mochiReduceMotion
 
 private class RefreshMotion(val desktop: Boolean) {
@@ -29,6 +30,8 @@ internal fun BrowseRefresh(revision: Int, active: Boolean, wide: Boolean, conten
         }
         motion = null
     }
+    // Cell animations live in child layers. Publish the settled pixels once, not every frame.
+    if (motion == null && revision != initial) RefreshPageBackdropOnChange(revision)
     CompositionLocalProvider(LocalRefreshMotion provides motion, content = content)
 }
 

@@ -186,19 +186,24 @@ internal fun InteractiveSignInDialog(store: AppStore, onClose: () -> Unit) {
         }
     }
     val prompt = (state as? SignInState.Prompt)?.prompt
+    var showMethods by remember(attempt, prompt) { mutableStateOf(false) }
+    val isCode = prompt?.id == "code" || prompt?.id == "sms_code"
     val failed = state as? SignInState.Failed
     val title = text(Res.string.settings_sign_in_title, store.provider.name)
     val label = when (prompt?.id) {
         "email" -> text(Res.string.settings_sign_in_apple_id)
         "password" -> text(Res.string.settings_sign_in_password)
-        "code" -> text(Res.string.settings_sign_in_code)
+        "code", "sms_code" -> text(Res.string.settings_sign_in_code)
         else -> prompt?.label.orEmpty()
     }
     val message = when {
+        showMethods -> text(Res.string.settings_sign_in_method_hint)
         prompt != null -> when (prompt.id) {
             "email" -> text(Res.string.settings_sign_in_email_hint)
             "password" -> text(Res.string.settings_sign_in_password_hint)
             "code" -> text(Res.string.settings_sign_in_code_hint)
+            "sms_phone" -> text(Res.string.settings_sign_in_phone_hint)
+            "sms_code" -> text(Res.string.settings_sign_in_sms_hint)
             else -> prompt.message
         }
         failed?.reason == Reason.OFFLINE -> text(Res.string.settings_sign_in_network, store.provider.name)
@@ -211,42 +216,62 @@ internal fun InteractiveSignInDialog(store: AppStore, onClose: () -> Unit) {
         visible = true, onDismissRequest = onClose, title = title, message = message,
         actions = persistentListOf(),
     ) {
-        var draft by remember(attempt, prompt) { mutableStateOf("") }
-        fun submit() {
-            val active = session ?: return
-            val value = draft
-            if (prompt == null || value.isBlank() || active.state.value != state) return
-            draft = ""
-            scope.launch { active.submit(value) }
-        }
-        if (prompt != null) key(attempt, prompt) {
-            val focus = remember { FocusRequester() }
-            val keyboardType = when {
-                prompt.secret -> KeyboardType.Password
-                prompt.id == "email" -> KeyboardType.Email
-                prompt.id == "code" -> KeyboardType.Number
-                else -> KeyboardType.Text
+        // The editor and both submit paths must capture the same draft for this step.
+        key(attempt, prompt) {
+            var draft by remember { mutableStateOf("") }
+            fun submit(value: String = draft) {
+                val active = session ?: return
+                if (prompt == null || value.isBlank() || active.state.value != state) return
+                draft = ""
+                scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { active.submit(value) }
             }
-            Text(label)
-            MochiTextField(
-                value = draft, onValueChange = { draft = it },
-                // Skip the clickable row around Mochi's editor when requesting keyboard focus.
-                modifier = Modifier.fillMaxWidth().focusRequester(focus).focusProperties { canFocus = false },
-                secure = prompt.secret,
-                keyboardOptions = KeyboardOptions(keyboardType = keyboardType, autoCorrectEnabled = false, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { submit() }),
-            )
-            LaunchedEffect(focus) { focus.requestFocus() }
-        }
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            MochiButton(onClose, Modifier.weight(1f), style = MochiButtonStyle.Tonal) {
-                Text(text(Res.string.settings_cancel))
-            }
-            if (failed != null) {
-                MochiButton({ attempt++ }, Modifier.weight(1f)) { Text(text(Res.string.settings_retry)) }
+            if (showMethods && prompt != null) {
+                MochiButton({ showMethods = false }, Modifier.fillMaxWidth(), style = MochiButtonStyle.Tonal) {
+                    Text(text(Res.string.settings_sign_in_device))
+                }
+                MochiButton({ prompt.requestSms?.invoke() }, Modifier.fillMaxWidth()) {
+                    Text(text(Res.string.settings_sign_in_sms))
+                }
+            } else if (prompt != null && prompt.choices.isNotEmpty()) {
+                prompt.choices.forEachIndexed { index, choice ->
+                    MochiButton({ submit(index.toString()) }, Modifier.fillMaxWidth(), style = MochiButtonStyle.Tonal) {
+                        Text(choice)
+                    }
+                }
             } else if (prompt != null) {
-                MochiButton(::submit, Modifier.weight(1f), enabled = draft.isNotBlank()) {
-                    Text(text(if (prompt.id == "password") Res.string.settings_sign_in else Res.string.settings_sign_in_continue))
+                val focus = remember { FocusRequester() }
+                val keyboardType = when {
+                    prompt.secret -> KeyboardType.Password
+                    prompt.id == "email" -> KeyboardType.Email
+                    isCode -> KeyboardType.Number
+                    else -> KeyboardType.Text
+                }
+                Text(label)
+                MochiTextField(
+                    value = draft, onValueChange = { draft = it },
+                    // Skip the clickable row around Mochi's editor when requesting keyboard focus.
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus).focusProperties { canFocus = false },
+                    secure = prompt.secret,
+                    keyboardOptions = KeyboardOptions(keyboardType = keyboardType, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                )
+                LaunchedEffect(focus) { focus.requestFocus() }
+                if (prompt.requestSms != null) {
+                    MochiButton({ showMethods = true }, Modifier.fillMaxWidth(), style = MochiButtonStyle.Text) {
+                        Text(text(Res.string.settings_sign_in_more))
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MochiButton(onClose, Modifier.weight(1f), style = MochiButtonStyle.Tonal) {
+                    Text(text(Res.string.settings_cancel))
+                }
+                if (failed != null) {
+                    MochiButton({ attempt++ }, Modifier.weight(1f)) { Text(text(Res.string.settings_retry)) }
+                } else if (prompt != null && !showMethods && prompt.choices.isEmpty()) {
+                    MochiButton({ submit() }, Modifier.weight(1f), enabled = draft.isNotBlank()) {
+                        Text(text(if (prompt.id == "password") Res.string.settings_sign_in else Res.string.settings_sign_in_continue))
+                    }
                 }
             }
         }

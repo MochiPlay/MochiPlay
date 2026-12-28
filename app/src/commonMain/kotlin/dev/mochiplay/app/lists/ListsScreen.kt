@@ -173,8 +173,11 @@ internal fun ListBarMenu(
 internal fun TopLine(store: AppStore, modifier: Modifier = Modifier, trailing: @Composable RowScope.() -> Unit = {}) {
     val m = LocalBrowseSize.current
     val backLabel = text(Res.string.lists_back)
+    val chrome = LocalWindowChrome.current
+    val bar = if (chrome == null) modifier.fillMaxWidth().padding(horizontal = m.edge, vertical = 4.dp).heightIn(min = 52.dp)
+        else modifier.fillMaxWidth().height(DesktopBarHeight).padding(horizontal = DesktopBarInset)
     Row(
-        modifier.fillMaxWidth().padding(horizontal = m.edge, vertical = 4.dp).heightIn(min = 52.dp),
+        bar,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         MochiBarIconButton(
@@ -183,8 +186,9 @@ internal fun TopLine(store: AppStore, modifier: Modifier = Modifier, trailing: @
         ) {
             Arrow(back = true, tint = LocalContentColor.current, size = 22.dp)
         }
-        Spacer(Modifier.weight(1f))
+        if (chrome == null) Spacer(Modifier.weight(1f)) else WindowDragArea(Modifier.weight(1f).fillMaxHeight())
         trailing()
+        if (chrome != null) Spacer(Modifier.width(chrome.controlsInset + 10.dp))
     }
 }
 
@@ -345,7 +349,7 @@ private fun LibraryLists(store: AppStore, bottom: Dp) {
             }
         },
     ) {
-        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(top = statusTop + 60.dp, bottom = bottom + 24.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(top = statusTop + topBarContentPadding(60.dp), bottom = bottom + 24.dp)) {
             item {
                 LargeTitle(text(Res.string.lists_playlists))
                 if (lib.folders.isNotEmpty()) {
@@ -378,7 +382,7 @@ private fun LibraryLists(store: AppStore, bottom: Dp) {
                 ChoiceContext(browser.recordOptions(index.record(list), includeOpen = true)) {
                     Column(Modifier.fillMaxWidth().refreshItem(list).clip(RoundedCornerShape(10.dp)).browseClick {
                         store.go(PageId.PLAYLIST, list.id)
-                    }) {
+                    }.padding(5.dp)) {
                         ListCover(store, list, Modifier.fillMaxWidth())
                         Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (list.id in store.community.members) {

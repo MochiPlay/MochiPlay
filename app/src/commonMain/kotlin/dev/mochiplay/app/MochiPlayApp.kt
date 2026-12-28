@@ -8,6 +8,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import ui.feice.mochi.anim.mochiReduceMotion
@@ -52,6 +55,7 @@ import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiToastHost
 import ui.feice.mochi.basic.rememberMochiToastState
 import ui.feice.mochi.basic.Text as MochiText
+import ui.feice.mochi.utils.LocalMochiViewportBounds
 import ui.feice.mochi.effect.glass.*
 import ui.feice.mochi.effect.mask.mochiScrollFadeMask
 import dev.mochiplay.i18n.*
@@ -59,13 +63,12 @@ import kotlinx.coroutines.flow.first
 import org.jetbrains.compose.resources.stringResource
 
 @Composable
-fun MochiPlayApp(store: AppStore, titleBar: (@Composable () -> Unit)? = null) {
+fun MochiPlayApp(store: AppStore) {
     ProvideLanguage {
-        // Preserve scroll, focus, and open sheets when changing theme families.
-        val bar by rememberUpdatedState(titleBar)
+        val desktop = LocalWindowChrome.current != null
         // Present an interactive first frame before compiling the backdrop shaders on Android.
         val windowInfo = LocalWindowInfo.current
-        var backdropReady by remember { mutableStateOf(titleBar != null || windowInfo.isWindowFocused) }
+        var backdropReady by remember { mutableStateOf(desktop || windowInfo.isWindowFocused) }
         if (!backdropReady) LaunchedEffect(windowInfo) {
             snapshotFlow { windowInfo.isWindowFocused }.first { it }
             withFrameNanos { }
@@ -92,15 +95,20 @@ fun MochiPlayApp(store: AppStore, titleBar: (@Composable () -> Unit)? = null) {
                     LocalTextStyle provides effectiveTextStyle
                 ) {
                     val chrome = LocalWindowChrome.current
-                    Box(Modifier.fillMaxSize().background(MochiTheme.colorScheme.background)) {
-                        Column {
-                            bar?.invoke()
+                    val palettes = if (chrome != null) remember(chrome) { WindowControlPalettes() } else null
+                    CompositionLocalProvider(LocalWindowControlPalettes provides palettes) {
+                        // The native target starts opaque. Clear it outside the optional menu layer
+                        // so both direct drawing and captured frames composite over the same acrylic.
+                        val root = if (chrome?.hasFrostedBackdrop == true) Modifier.drawBehind {
+                            drawRect(Color.Transparent, blendMode = BlendMode.Clear)
+                        } else Modifier
+                        Box(root.fillMaxSize()) {
                             MochiNavHost(rememberMochiNavigator("music"), windowGlass = glassEnabled) {
-                                MochiPageMenuHost { MusicWindow(store) }
+                                MochiPageMenuHost { MusicWindow(store, desktop = chrome != null) }
                             }
-                        }
-                        if (chrome != null) {
-                            chrome.Controls(Modifier.align(Alignment.TopEnd).padding(top = 5.dp, end = 10.dp))
+                            if (chrome != null) {
+                                chrome.Controls(Modifier.align(Alignment.TopEnd).padding(top = DesktopBarInset, end = DesktopBarInset))
+                            }
                         }
                     }
                 }
@@ -169,9 +177,15 @@ private fun MochiTextStyles.withFontFamily(fontFamily: FontFamily?): MochiTextSt
 }
 
 @Composable
-private fun MusicWindow(store: AppStore) {
-    val scheme = MochiTheme.colorScheme
-    val focus = remember { FocusRequester() }
+private fun MusicWindow(store: AppStore, desktop: Boolean) {
+    if (desktop) {
+        // The native host can remeasure during a live drag before WindowInfo catches up.
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            MusicContent(store, desktop = true, wide = maxWidth >= 880.dp && maxHeight >= 440.dp,
+                sidebarWidth = (maxWidth * .165f).coerceIn(180.dp, 244.dp))
+        }
+        return
+    }
     val window = LocalWindowInfo.current
     val density = LocalDensity.current
     // Layout handles continuous resizing. Recompose the shell only when its breakpoint changes.
@@ -184,57 +198,71 @@ private fun MusicWindow(store: AppStore) {
         val threshold = with(density) { 1040.dp.roundToPx() }
         derivedStateOf { if (window.containerSize.width < threshold) 200.dp else 232.dp }
     }
-    Box(Modifier.fillMaxSize().background(scheme.background)
-        .focusRequester(focus).onKeyEvent { e -> handleKeys(e,store) }.focusable()) {
+    MusicContent(store, desktop = false, wide = wide, sidebarWidth = sidebarWidth)
+}
+
+@Composable
+private fun MusicContent(store: AppStore, desktop: Boolean, wide: Boolean, sidebarWidth: Dp) {
+    val scheme = MochiTheme.colorScheme
+    val focus = remember { FocusRequester() }
+    // Keep the acrylic area transparent through menu capture and replay. The page column
+    // paints its own opaque background; an opaque ancestor would fill the sidebar on replay.
+    val frosted = desktop && wide && store.consent && LocalWindowChrome.current?.hasFrostedBackdrop == true &&
+        MochiTheme.materials.bar != null
+    val background = if (frosted) Modifier else Modifier.background(scheme.background)
+    Box(Modifier.fillMaxSize().then(background)
+        .focusRequester(focus).onKeyEvent { e -> handleKeys(e, store, desktop) }.focusable()) {
         val tabs = store.tabs
         val inset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         if (!store.consent) {
             ConnectScreen(store)
             if (LocalWindowChrome.current != null) {
-                Spacer(Modifier.fillMaxWidth().height(54.dp).windowDragArea())
+                WindowDragArea(Modifier.fillMaxWidth().height(DesktopBarHeight))
             }
         } else {
             val playerMotion = remember(store) { PlayerMotion() }
             // Keep the page and its open overlays mounted across the sidebar breakpoint.
-            val sidebar = key(wide) { rememberMochiSidebarState(initiallyOpen = wide) }
-            MochiSidebarLayout(
-                state = sidebar,
-                sidebar = { Sidebar(store, tabs) },
-                style = MochiSidebarStyle.Docked,
-                maxWidth = sidebarWidth
-            ) {
-                Box(Modifier.fillMaxSize()) {
-                    val backdrop = rememberMochiBarBackdrop(scheme.background)
-                    Box(Modifier.fillMaxSize().background(scheme.background).mochiBackdropSource(backdrop)) {
-                        val padding = playerBottomPadding(wide, store.current != null || playerMotion.sheetPresent)
-                        key(store.provider.id, store.source.account, store.source.region) {
-                            MusicPages(store, wide, inset, padding)
-                        }
+            MusicLayout(store, tabs, desktop, wide, sidebarWidth) {
+                Box(Modifier.fillMaxSize().background(scheme.background)) {
+                    val playerVisible = (desktop && wide) || store.current != null || playerMotion.sheetPresent
+                    val padding = playerBottomPadding(wide, playerVisible)
+                    // Keep sampling through the bar's exit, but not while the desktop has no bar.
+                    val hasPadding by remember(padding) { derivedStateOf { padding.value > 0.dp } }
+                    val backdrop = if (!wide || playerVisible || hasPadding) rememberMochiBarBackdrop(scheme.background) else null
+                    val shownTab = remember(store, tabs, store.source.account, store.source.region) { mutableStateOf(store.tab) }
+                    key(store.provider.id, store.source.account, store.source.region) {
+                        MusicPages(store, wide, inset, padding, backdrop, shownTab)
                     }
                     CompositionLocalProvider(LocalMochiBackdrop provides backdrop) {
                         if (wide) {
-                            PlayerBarHost(store, playerMotion, wide, Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding())
+                            PlayerBarHost(store, playerMotion, wide, Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding(),
+                                persistent = desktop)
                         } else if (store.tab in tabs) {
-                            val items = remember(store, tabs, store.language) { tabs.map { tab ->
+                            val items = remember(shownTab, tabs, store.language) { tabs.map { tab ->
                                 MochiTabItem(label = tab.label) { color ->
-                                    NavigationGlyph(tab.icon, color, store.tab == tab, 23.dp)
+                                    NavigationGlyph(tab.icon, color, shownTab.value == tab, 23.dp)
                                 }
                             }.toImmutableList() }
+                            val style = store.tabStyle
+                            val reduced = mochiReduceMotion()
+                            val behavior = remember(style, reduced) { style.behavior(reduced) }
+                            val selectTab = remember(store, tabs, desktop) { { index: Int ->
+                                if (desktop) store.openDesktopDestination(Route(tabs[index])) else store.go(tabs[index])
+                            } }
                             Column(Modifier.align(Alignment.BottomCenter).widthIn(max = 570.dp).fillMaxWidth()
                                 .navigationBarsPadding().padding(horizontal = 12.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 PlayerBarHost(store, playerMotion, wide, Modifier.fillMaxWidth())
-                                val behavior = store.tabStyle.behavior(mochiReduceMotion())
-                                MochiTabBar(selectedIndex = tabs.indexOf(store.tab), onSelect = { store.go(tabs[it]) },
-                                    items = items, behavior = behavior, windowInsets = WindowInsets(0,0,0,0), onReselect = { store.go(tabs[it]) })
+                                MochiTabBar(selectedIndex = tabs.indexOf(shownTab.value), onSelect = selectTab,
+                                    items = items, behavior = behavior, windowInsets = WindowInsets(0,0,0,0), onReselect = selectTab)
                             }
                         }
                     }
                 }
             }
             PlayerOverlay(store, playerMotion, wide)
-            if (LocalWindowChrome.current != null && (store.showPlayer || store.page == PageId.TERMS || store.problem != null && store.tracks.isEmpty())) {
-                Spacer(Modifier.fillMaxWidth().padding(start = 84.dp, end = 156.dp).height(52.dp).windowDragArea())
+            if (LocalWindowChrome.current != null && (store.showPlayer || store.problem != null && store.tracks.isEmpty() && store.page != PageId.TERMS)) {
+                WindowDragArea(Modifier.fillMaxWidth().padding(start = 84.dp, end = WindowControlsWidth + DesktopBarInset).height(DesktopBarHeight))
             }
         }
         val toast = rememberMochiToastState()
@@ -244,14 +272,23 @@ private fun MusicWindow(store: AppStore) {
             }
         }
         MochiToastHost(toast)
-        AppDialogs(store)
+        val viewport = if (frosted && !store.showPlayer) {
+            val size = LocalWindowInfo.current.containerSize
+            val sidebar = with(LocalDensity.current) { sidebarWidth.roundToPx() }
+            IntRect(sidebar, 0, size.width, size.height)
+        } else null
+        CompositionLocalProvider(LocalMochiViewportBounds provides viewport) {
+            AppDialogs(store)
+        }
         LaunchedEffect(store.consent) { focus.requestFocus() }
     }
 }
 
 @Composable
-private fun MusicPages(store: AppStore, wide: Boolean, inset: Dp, padding: State<Dp>) {
-    PageTransition(store.pageFrame, wide) { route, active ->
+private fun MusicPages(
+    store: AppStore, wide: Boolean, inset: Dp, padding: State<Dp>, backdrop: MochiBackdrop?, shownTab: MutableState<PageId>,
+) {
+    PageTransition(store.pageFrame, wide, backdrop, shownTab) { route, active ->
         val bottom = inset + (if (wide) 24.dp else 92.dp) + padding.value
         val page = route.page
         val full = Modifier.fillMaxSize()
@@ -281,11 +318,35 @@ private fun MusicPages(store: AppStore, wide: Boolean, inset: Dp, padding: State
     }
 }
 
-private fun handleKeys(e: KeyEvent, store: AppStore): Boolean {
+@Composable
+private fun MusicLayout(
+    store: AppStore, tabs: List<PageId>, desktop: Boolean, wide: Boolean, sidebarWidth: Dp,
+    content: @Composable () -> Unit,
+) {
+    if (desktop) {
+        // Win32 hit testing sees registered rectangles even behind an overlay.
+        CompositionLocalProvider(LocalPageDragEnabled provides !store.showPlayer) {
+            DesktopSidebarLayout(store, tabs, wide, sidebarWidth, content)
+        }
+    } else {
+        val sidebar = key(wide) { rememberMochiSidebarState(initiallyOpen = wide) }
+        MochiSidebarLayout(
+            state = sidebar,
+            sidebar = { Sidebar(store, tabs) },
+            style = MochiSidebarStyle.Docked,
+            maxWidth = sidebarWidth,
+            content = content,
+        )
+    }
+}
+
+private fun handleKeys(e: KeyEvent, store: AppStore, desktop: Boolean): Boolean {
     if (e.type != KeyEventType.KeyDown || store.dialog != null || !store.consent) return false
     when {
         e.key == Key.Escape -> return store.back()
-        e.key == Key.F && (e.isCtrlPressed || e.isMetaPressed) && PageId.SEARCH in store.tabs -> store.go(PageId.SEARCH)
+        e.key == Key.F && (e.isCtrlPressed || e.isMetaPressed) && PageId.SEARCH in store.tabs -> {
+            if (desktop) store.openDesktopDestination(Route(PageId.SEARCH)) else store.go(PageId.SEARCH)
+        }
         store.page == PageId.SEARCH && !store.showPlayer -> return false
         store.current == null -> return false
         e.key == Key.Spacebar -> store.toggle()
@@ -300,11 +361,14 @@ private fun handleKeys(e: KeyEvent, store: AppStore): Boolean {
 private fun ColumnScope.Sidebar(store: AppStore, tabs: List<PageId>) {
     val colors = MochiTheme.colorScheme
     val reduced = mochiReduceMotion()
-    val current = store.sidebarRoute
     val shortcuts = store.library.lists.take(6)
-    val route = if (current.page == PageId.PLAYLIST && shortcuts.none { it.id == current.arg }) {
-        Route(PageId.PLAYLISTS)
-    } else current
+    val route = store.sidebarSelection { item ->
+        when (item.page) {
+            PageId.PLAYLIST -> shortcuts.any { it.id == item.arg }
+            PageId.SONGS, PageId.ARTISTS, PageId.ALBUMS, PageId.FAVORITES, PageId.PLAYLISTS -> true
+            else -> item.page.isUtilityPage
+        }
+    }
     Spacer(Modifier.statusBarsPadding().height(12.dp))
     @Composable fun entry(id: PageId, label: String = id.label, icon: String = id.icon, arg: String = "") {
         key(id, arg) {

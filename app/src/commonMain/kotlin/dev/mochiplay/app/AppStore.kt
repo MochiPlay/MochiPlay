@@ -28,6 +28,7 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
     private var libraryPending = false
     private var libraryEdits = 0L
     private var sleepJob: Job? = null
+    private var pendingNavigation: Job? = null
     private val notifications = MutableSharedFlow<String?>(extraBufferCapacity = 1,
         onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
     internal val messages = notifications.asSharedFlow()
@@ -159,6 +160,32 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
     var autoplay by mutableStateOf(false); private set
     var repeatMode by mutableIntStateOf(0); private set
     private var ordered = emptyList<Track>()
+    val canCrossfade get() = session is CrossfadePlayback && (provider.imports != null || can(Action.CROSSFADE))
+    private var fadeEnabled by mutableStateOf(false)
+    private var fadeSeconds by mutableIntStateOf(6)
+    private var preloadEnabled by mutableStateOf(true)
+    val crossfadeEnabled get() = canCrossfade && fadeEnabled
+    val crossfadeSeconds get() = fadeSeconds
+    val preloadNext get() = preloadEnabled
+    private var warmed: PlayRequest? = null
+    private var fadingTrackId by mutableStateOf<String?>(null)
+
+    fun setCrossfadeEnabled(enabled: Boolean) {
+        if (!canCrossfade) return
+        fadeEnabled = enabled
+        writePref("crossfade", enabled.toString())
+        if (!enabled) (session as CrossfadePlayback).finishTransition()
+    }
+
+    fun setCrossfadeSeconds(seconds: Int) {
+        fadeSeconds = seconds.coerceIn(1, 12)
+        writePref("crossfadeSeconds", fadeSeconds.toString())
+    }
+
+    fun setPreloadNext(enabled: Boolean) {
+        preloadEnabled = enabled
+        writePref("preloadNext", enabled.toString())
+    }
     var network by mutableStateOf(platform.initialNetwork); private set
     private val route by derivedStateOf { playback.route }
     private var wifiRequired by mutableStateOf(true)
@@ -287,6 +314,7 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
         generation++
         jobs.cancel(); jobs = SupervisorJob(scope.coroutineContext.job)
         session.onTransport = {}; session.stop()
+        warmed = null; fadingTrackId = null
         downloads.unbind()
         val savedVolume = prefs.get("volume")?.toFloatOrNull()?.coerceIn(0f, 1f) ?: 1f
         session = provider.playback?.session ?: platform.player
@@ -300,7 +328,12 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
         shuffle = false; repeatMode = 0; autoplay = false; playback = PlaybackState(volume = savedVolume)
         consent = terms.let { it.isApplicable() && readPref("terms") == it.version }
         onRouteChanged = {
-            if (consent) writePref("navigation", exportNavigation())
+            pendingNavigation?.cancel()
+            if (consent) pendingNavigation = scope.launch {
+                // Coalesce rapid tab changes and keep preference file I/O out of the transition.
+                delay(500)
+                saveNavigation()
+            }
         }
         if (consent) {
             restoreNavigation(readPref("navigation"), tabs.toSet(), tabs.first())
@@ -315,16 +348,33 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
         downloadQuality = preference("download", Quality.HIGH)
         spatialAudio = readPref("spatialAudio") != "false"
         downloads.setNetwork(network, wifiOnly); downloads.bind(provider)
+        fadeEnabled = readPref("crossfade").toBoolean()
+        fadeSeconds = readPref("crossfadeSeconds")?.toIntOrNull()?.coerceIn(1, 12) ?: 6
+        preloadEnabled = readPref("preloadNext") != "false"
+        (session as? CrossfadePlayback)?.let { mixer ->
+            runAction { mixer.outgoingRef.collect { fadingTrackId = it?.id } }
+        }
+        provider.playback?.let { watchPlaybackQueue(it) }
         val thisGeneration = generation
         session.onTransport = { event -> scope.launch {
             if (thisGeneration == generation) when (event) {
-                Transport.NEXT -> next(); Transport.PREVIOUS -> previous(); Transport.ENDED -> advance(true)
+                Transport.NEXT -> next()
+                Transport.PREVIOUS -> previous()
+                Transport.ENDED -> if (!canCrossfade || session.state.value.ref == current?.ref) advance(true)
             }
         } }
         runAction { session.state.collect { s ->
             if (s.ref != null && s.ref == current?.ref) {
                 playback = if (can(Action.STREAM_FORMAT, current)) s else s.copy(format = null)
                 s.error?.let { if (problem != it) toast(it) }
+                if (crossfadeEnabled && s.playing && !s.buffering) {
+                    val next = nextQueueIndex(queue, queueIndex, repeatMode, sleep)
+                    if (next != null) {
+                        val candidate = queue[next]
+                        val window = fadeWindowMs(s, candidate, fadeSeconds)
+                        if (s.durationMs - s.positionMs in 1L..window && can(Action.PLAY, candidate)) playIndex(next)
+                    }
+                }
             }
         } }
         provider.community?.let { service -> runAction { service.state.collect { community = it } } }
@@ -419,7 +469,13 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
         load(items[index], position ?: 0L, false)
     }
 
+    private fun saveNavigation() {
+        pendingNavigation = null
+        if (consent) writePref("navigation", exportNavigation())
+    }
+
     fun rememberPlayback() {
+        pendingNavigation?.let { it.cancel(); saveNavigation() }
         if (!consent || libraryPending && queue.isEmpty()) return
         writePref("queue", Json.encodeToString(queue.map { it.id })); writePref("index", queueIndex.toString())
         writePref("position", playback.positionMs.toString())
@@ -484,6 +540,46 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
         writePref("${network.name}:${t.id}",variant.id)
         load(t,playback.positionMs,playback.playing,variant)
     }
+    private data class Preload(val track: Track, val variant: AudioVariant?)
+
+    private fun nextPreload(): Preload? {
+        if (!preloadNext) return null
+        val index = nextQueueIndex(queue, queueIndex, repeatMode, sleep) ?: return null
+        val track = queue[index]
+        if (!can(Action.PLAY, track)) return null
+        if (provider.imports == null) {
+            if (network == Network.OFFLINE || source.scenario == "offline") return null
+            if (track.id in catalogIndex.downloadedIds && can(Action.OFFLINE_PLAY, track)) return null
+        }
+        val quality = if (network == Network.CELLULAR) mobileQuality else wifiQuality
+        val variant = if (can(Action.QUALITY, track)) preferred(track, quality, false) else null
+        return Preload(track, variant)
+    }
+
+    private fun watchPlaybackQueue(service: PlaybackService) = runAction {
+        val reader = (session as? CrossfadePlayback)?.takeIf { provider.imports != null }
+        val playing = derivedStateOf { playback.playing && playback.ref == current?.ref }
+        snapshotFlow {
+            Triple(current?.id, fadingTrackId, if (playing.value) nextPreload() else null)
+        }.collectLatest { (playingId, outgoingId, next) ->
+            warmed = null
+            try {
+                // Keep both the current track and any outgoing crossfade deck alive.
+                service.releasePrefetch(setOfNotNull(playingId, outgoingId))
+                if (next == null) return@collectLatest
+                val target = withContext(Dispatchers.IO) {
+                    service.preload(next.track, next.variant)
+                    // The provider owns its stream cache. Only imported files need a platform read.
+                    if (reader == null) return@withContext null
+                    val file = service.resolve(next.track, next.variant) as? PlayTarget.File ?: return@withContext null
+                    reader.warmStart(file)
+                    file
+                } ?: return@collectLatest
+                warmed = PlayRequest(next.track, target, next.variant)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* Only surface failures when playback is requested. */ }
+        }
+    }
     fun play(track: Track, items: List<Track> = listOf(track), index: Int = items.indexOf(track)) {
         if (!checkAccess(Action.PLAY,track)) return
         val matching = items.filter { it.ref.provider == provider.id }
@@ -500,7 +596,15 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
         loadJob?.cancel(); lyrics = null; lyricsLoadedForRef = null; chosen = null; seekSerial++
         val p = provider
         val local = if (can(Action.OFFLINE_PLAY,t)) downloads.file(t) else null
-        session.pause()
+        val mixer = session as? CrossfadePlayback
+        val old = session.state.value
+        val transition = crossfadeEnabled && play && start == 0L && old.ref != t.ref &&
+            old.ref?.kind == Kind.SONG && t.ref.kind == Kind.SONG && old.playing && !old.buffering
+        val prepared = warmed?.takeIf { preloadNext && it.track == t && explicit == null && start == 0L }
+        warmed = null
+        // Pin the fading-out track before loadJob suspends so watchPlaybackQueue cannot evict it.
+        fadingTrackId = if (transition) old.ref?.id else null
+        if (!transition) session.pause()
         playback = PlaybackState(t.ref,start,t.durationMs,buffering = true,volume = playback.volume)
         loadJob = runAction {
             try {
@@ -511,15 +615,31 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
                 val fromDisk = local?.takeIf { explicit == null || explicit.id == it.second.id }
                 if (fromDisk == null && liveNetwork == Network.OFFLINE && p.imports == null) error(text(Res.string.app_no_copy))
                 val variant = fromDisk?.second ?: explicit ?: if (can(Action.QUALITY,t)) preferred(t,if (liveNetwork == Network.CELLULAR) mobileQuality else wifiQuality,false) else null
-                val target = fromDisk?.first ?: withContext(Dispatchers.Default) { p.playback?.resolve(t,variant) } ?: error(text(Res.string.app_play_error))
+                val target = fromDisk?.first ?: prepared?.takeIf { it.variant == variant }?.target
+                    ?: withContext(Dispatchers.Default) { p.playback?.resolve(t,variant) } ?: error(text(Res.string.app_play_error))
                 currentCoroutineContext().ensureActive()
                 chosen = variant
-                session.load(PlayRequest(t,target,variant,start,play))
+                val request = PlayRequest(t, target, variant, start, play)
+                val previous = session.state.value
+                val fade = if (transition && crossfadeEnabled && previous.ref == old.ref) {
+                    minOf(fadeWindowMs(previous, t, fadeSeconds), previous.durationMs - previous.positionMs)
+                } else 0L
+                if (fade > 0 && mixer != null) {
+                    fadingTrackId = previous.ref?.id
+                    mixer.crossfade(request, fade)
+                } else {
+                    fadingTrackId = null
+                    session.load(request)
+                }
                 if (play && can(Action.HISTORY)) update(Action.HISTORY) { lib -> lib.copy(history = (listOf(t.id) + lib.history.filterNot { it == t.id }).take(100)) }
                 loadCurrentLyrics(t)
                 lyricsLoadedForRef = t.ref
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
+                if (transition) {
+                    fadingTrackId = null
+                    session.stop()
+                }
                 lyricsLoadedForRef = t.ref
                 playback = playback.copy(buffering = false, error = e.message)
                 throw e
@@ -603,7 +723,11 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
         val active = index == queueIndex
         edited(queue.filterIndexed { i,_ -> i != index })
         if (index < queueIndex) queueIndex--
-        if (queue.isEmpty()) { session.stop(); queueIndex = -1; showPlayer = false }
+        if (queue.isEmpty()) {
+            loadJob?.cancel(); session.stop(); queueIndex = -1; showPlayer = false
+            playback = PlaybackState(volume = playback.volume)
+            lyrics = null; lyricsLoadedForRef = null
+        }
         else if (active) playIndex(index.coerceAtMost(queue.lastIndex))
     }
     fun clearQueue() { current?.let { edited(listOf(it)); queueIndex = 0; autoplay = false } }
@@ -726,6 +850,7 @@ class AppStore(val platform: Platform, val provider: MusicProvider) : Navigation
     fun close() {
         saveVolume()
         rememberPlayback(); scope.cancel(); downloads.close(); session.release()
+        provider.playback?.releasePrefetch()
         if (session !== platform.player) platform.player.release()
     }
 }

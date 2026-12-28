@@ -41,7 +41,18 @@ internal fun TermsBundle.isApplicable(): Boolean = version.isNotBlank() && opera
 fun ConnectScreen(store: AppStore) = TermsPage(store, connecting = true, bottom = 0.dp)
 
 @Composable
-fun TermsScreen(store: AppStore, bottom: Dp) = TermsPage(store, connecting = false, bottom = bottom)
+fun TermsScreen(store: AppStore, bottom: Dp) {
+    if (LocalWindowChrome.current == null) {
+        TermsPage(store, connecting = false, bottom = bottom)
+        return
+    }
+    dev.mochiplay.app.browse.GlassTopBarScaffold(edge = DesktopBarInset, leading = {
+        ui.feice.mochi.basic.MochiBarIconButton(
+            onClick = { store.back() },
+            modifier = Modifier.semantics { contentDescription = text(Res.string.sources_back) },
+        ) { Arrow(back = true, tint = ui.feice.mochi.theme.LocalContentColor.current, size = 22.dp) }
+    }) { TermsPage(store, connecting = false, bottom = bottom) }
+}
 
 @Composable
 private fun TermsPage(store: AppStore, connecting: Boolean, bottom: Dp) {
@@ -63,7 +74,7 @@ private fun TermsPage(store: AppStore, connecting: Boolean, bottom: Dp) {
         Column(Modifier.widthIn(max = if (split) 980.dp else 600.dp).fillMaxWidth()
             .verticalScroll(scroll).heightIn(min = if (connecting) maxHeight else 0.dp)
             .padding(start = edge, end = edge, top = when {
-                LocalWindowChrome.current != null -> 56.dp
+                LocalWindowChrome.current != null -> DesktopBarHeight
                 connecting -> gap
                 else -> 12.dp
             }, bottom = bottom + 24.dp),
@@ -150,7 +161,7 @@ private fun SourceHeading(store: AppStore, connecting: Boolean) {
             Text(text(Res.string.sources_brand), style = MochiTheme.textStyles.titleLarge.copy(
                 fontWeight = FontWeight.Bold, letterSpacing = (-.6).sp))
         }
-    } else {
+    } else if (LocalWindowChrome.current == null) {
         MochiIconButton({ store.back() }, Modifier.semantics { contentDescription = text(Res.string.sources_back) },
             size = 48.dp, colors = MochiButtonDefaults.barColors()) {
             Arrow(back = true, tint = MochiTheme.colorScheme.primary, size = 22.dp)

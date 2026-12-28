@@ -8,10 +8,9 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.RoundedCornerShape
 import ui.feice.mochi.basic.MochiBarGroup
 import ui.feice.mochi.basic.MochiBarGroupDropdownItem
 import ui.feice.mochi.basic.MochiBarGroupItem
@@ -123,7 +122,6 @@ internal fun PlaylistDetail(store: AppStore, list: Playlist, bottom: Dp) {
         })
         if (store.allowed(Action.DELETE_LIST, list)) add(ListMenuItem(text(Res.string.lists_delete_playlist), "trash", destructive = true, divider = isNotEmpty()) { panel = Panel.DELETE })
     }
-    val trailingEnd = (m.edge - 13.dp).coerceAtLeast(0.dp)
     val trailingCount = (if (canCollab) 1 else 0) + (if (canDownload) 1 else 0) + (if (menuItems.isNotEmpty()) 1 else 0)
     val collapse = rememberCollapseProgress(state)
     GlassTopBarScaffold(
@@ -187,7 +185,7 @@ internal fun PlaylistDetail(store: AppStore, list: Playlist, bottom: Dp) {
         },
     ) {
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(top = statusTop + 60.dp, bottom = bottom + 24.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(top = statusTop + topBarContentPadding(60.dp), bottom = bottom + 24.dp)) {
             item("header") {
                 @Composable fun Info(modifier: Modifier) {
                     val align = if (m.desktop) TextAlign.Start else TextAlign.Center
@@ -232,7 +230,7 @@ internal fun PlaylistDetail(store: AppStore, list: Playlist, bottom: Dp) {
                 }
             } else {
                 item("controls") {
-                    Row(Modifier.fillMaxWidth().padding(start = m.edge, end = trailingEnd).heightIn(min = 48.dp),
+                    Row(Modifier.fillMaxWidth().padding(horizontal = m.edge).heightIn(min = 48.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Label(
                             if (editTracks && canMove) text(Res.string.lists_drag_reorder) else songCount(tracks.size),
@@ -261,15 +259,26 @@ internal fun PlaylistDetail(store: AppStore, list: Playlist, bottom: Dp) {
                     MochiHorizontalDivider(Modifier.padding(horizontal = m.edge), Dp.Hairline, hairline)
                 }
             }
-            items(shown, key = { it }) { entry ->
+            itemsIndexed(shown, key = { _, entry -> entry }) { index, entry ->
                 val track = tracks[entry]
                 val active = drag.key == entry
                 val showRemove = editTracks && canRemove && store.allowed(Action.REMOVE_TRACK, list, track)
-                val rowStart = if (editTracks && canRemove) trailingEnd else m.edge
-                val lifted = if (active) Modifier.zIndex(1f).graphicsLayer { translationY = drag.offset() }
-                    .clip(RoundedCornerShape(12.dp)).background(MochiTheme.colorScheme.surfaceContainerHigh) else Modifier
-                Row(Modifier.fillMaxWidth().refreshItem(track).then(lifted).padding(start = rowStart, end = trailingEnd).heightIn(min = 62.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
+                val lifted = if (active) Modifier.zIndex(1f).graphicsLayer { translationY = drag.offset() } else Modifier
+                val play = if (track == null) Modifier else Modifier.browseClick(menu = { store.menu(track) }) {
+                    store.play(track, queue, playbackSlots[entry])
+                    if (track.video && store.can(Action.PLAY, track)) store.showPlayer = true
+                }
+                val trackInset = if (editTracks) 4.dp else 0.dp
+                val dividerStart = (if (showRemove) 48.dp else 0.dp) + (if (track != null) trackTitleInset + trackInset else 0.dp)
+                BrowseRow(
+                    modifier = Modifier.refreshItem(track).then(lifted), edge = m.edge, minHeight = 62.dp,
+                    interaction = when {
+                        active -> Modifier.background(MochiTheme.colorScheme.surfaceContainerHigh)
+                        editTracks -> Modifier
+                        else -> play
+                    },
+                    dividerStart = dividerStart.takeIf { !active && index < shown.lastIndex },
+                ) {
                     if (showRemove) {
                         IconAction("remove-circle", text(Res.string.lists_remove_song), tint = MochiTheme.colorScheme.error) {
                             store.changeList(list, Action.REMOVE_TRACK) { current ->
@@ -280,10 +289,9 @@ internal fun PlaylistDetail(store: AppStore, list: Playlist, bottom: Dp) {
                     }
                     if (track == null) Label(text(Res.string.lists_track_unavailable), Modifier.weight(1f), color = muted)
                     else {
-                        TrackInfo(track, Modifier.weight(1f).browseClick(menu = { store.menu(track) }) {
-                            store.play(track, queue, playbackSlots[entry])
-                            if (track.video && store.can(Action.PLAY, track)) store.showPlayer = true
-                        }, store.current?.id == track.id && (playingSlot == null || playingSlot == playbackSlots[entry]))
+                        val trackClick = if (editTracks && !active) Modifier.clip(rowShape).then(play) else Modifier
+                        TrackInfo(track, Modifier.weight(1f).then(trackClick).padding(horizontal = trackInset),
+                            store.current?.id == track.id && (playingSlot == null || playingSlot == playbackSlots[entry]))
                         if (!editTracks) {
                             if (m.desktop) {
                                 Label(track.album, Modifier.weight(.7f).padding(horizontal = 12.dp), 14, muted)
@@ -295,28 +303,23 @@ internal fun PlaylistDetail(store: AppStore, list: Playlist, bottom: Dp) {
                     }
                     if (editTracks && canMove) DragHandle(drag, entry, ::commit)
                 }
-                if (!active) {
-                    val dividerStart = m.edge + (if (editTracks && canRemove) 35.dp else 0.dp) + (if (track != null) 56.dp else 0.dp)
-                    MochiHorizontalDivider(Modifier.padding(start = dividerStart, end = m.edge), Dp.Hairline, hairline)
-                }
             }
             if (!editTracks && canAdd && store.source.recommendations && store.can(Action.SUGGEST)) {
                 val ids = list.tracks.toSet()
                 val suggestions = store.tracks.filter { it.ref.kind == Kind.SONG && it.id !in ids && store.allowed(Action.ADD_TRACK, list, it) }
                     .sortedByDescending { it.preview && store.can(Action.PREVIEW, it) }.take(5)
                 if (suggestions.isNotEmpty()) item { SectionTitle(text(Res.string.lists_suggestions)) }
-                items(suggestions, key = { "suggest:${it.id}" }) { track ->
-                    Row(Modifier.fillMaxWidth().padding(start = m.edge, end = trailingEnd).heightIn(min = 62.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        val active = store.current?.id == track.id && store.playback.playing
-                        val preview = store.can(Action.PREVIEW, track)
-                        val play = { if (active) store.toggle() else store.play(track) }
-                        TrackInfo(track, Modifier.weight(1f).browseClick(onClick = play), active)
+                itemsIndexed(suggestions, key = { _, track -> "suggest:${track.id}" }) { index, track ->
+                    val active = store.current?.id == track.id && store.playback.playing
+                    val preview = store.can(Action.PREVIEW, track)
+                    val play = { if (active) store.toggle() else store.play(track) }
+                    BrowseRow(edge = m.edge, minHeight = 62.dp, interaction = Modifier.browseClick(onClick = play),
+                        dividerStart = trackTitleInset.takeIf { index < suggestions.lastIndex }) {
+                        TrackInfo(track, Modifier.weight(1f), active)
                         if (preview) IconAction(if (active) "pause-circle" else "play-circle", if (active) text(Res.string.lists_pause) else text(Res.string.lists_preview),
                             tint = accent, onClick = play)
                         IconAction("add", text(Res.string.lists_add_song), tint = accent) { store.append(list, track) }
                     }
-                    MochiHorizontalDivider(Modifier.padding(start = m.edge + 56.dp, end = m.edge), Dp.Hairline, hairline)
                 }
             }
         }

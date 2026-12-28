@@ -134,6 +134,15 @@ fun BrowseScreen(store: AppStore, wide: Boolean, modifier: Modifier = Modifier, 
                     )
                 } else null
                 if (active) {
+                    val desktop = LocalDesktopLayout.current
+                    if (desktop != null && rawAlbumScheme != null) {
+                        // Publish targets, not animation frames. The persistent sidebar can then
+                        // continue its transition when an album is popped or replaced.
+                        DisposableEffect(desktop, rawAlbumScheme) {
+                            desktop.album = rawAlbumScheme
+                            onDispose { desktop.album = null }
+                        }
+                    }
                     DisposableEffect(rawAlbumScheme?.isResolved, rawAlbumScheme?.isDark) {
                         store.immersiveStatusBarDark = rawAlbumScheme?.takeIf { it.isResolved }?.isDark
                         onDispose { store.immersiveStatusBarDark = null }
@@ -206,10 +215,9 @@ fun BrowseScreen(store: AppStore, wide: Boolean, modifier: Modifier = Modifier, 
                     }
                 }
                 val topPadding = when {
-                    isSearch -> statusTop + 60.dp + (if (showScope) 46.dp else 0.dp) + (if (showKinds) 48.dp else 0.dp)
+                    isSearch -> statusTop + topBarContentPadding(60.dp) + (if (showScope) 46.dp else 0.dp) + (if (showKinds) 48.dp else 0.dp)
                     isImmersiveAlbum -> 0.dp
-                    !root -> statusTop + 60.dp
-                    else -> statusTop + 50.dp
+                    else -> statusTop + topBarContentPadding(if (root) 50.dp else 60.dp)
                 }
                 GlassTopBarScaffold(
                     edge = metrics.edge,
@@ -241,6 +249,11 @@ fun BrowseScreen(store: AppStore, wide: Boolean, modifier: Modifier = Modifier, 
                     }) else null,
                     trailing = {
                         TopBarTheme { scopedBarColors ->
+                            if (active && albumScheme != null) {
+                                LocalWindowControlPalettes.current?.Album(
+                                    albumScheme, ui.feice.mochi.effect.glass.LocalMochiBackdrop.current,
+                                )
+                            }
                             if (!root) {
                                 browser.BackTrailingActions(scopedBarColors, albumIconTint)
                             } else if (!isSearch) {
@@ -253,8 +266,10 @@ fun BrowseScreen(store: AppStore, wide: Boolean, modifier: Modifier = Modifier, 
                         }
                     },
                     floatingBottom = if (isSearch && search != null) ({
-                        Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                            val chrome = LocalWindowChrome.current
+                        val chrome = LocalWindowChrome.current
+                        val searchTop = if (chrome == null) 6.dp else (DesktopBarHeight - 48.dp) / 2
+                        Column(Modifier.fillMaxWidth().padding(top = searchTop)) {
+                            val desktop = LocalDesktopLayout.current != null
                             Row(Modifier.fillMaxWidth().padding(horizontal = metrics.edge)) {
                                 Box(Modifier.weight(1f)) {
                                     SearchBox(
@@ -263,12 +278,13 @@ fun BrowseScreen(store: AppStore, wide: Boolean, modifier: Modifier = Modifier, 
                                         search::edit,
                                         { search.focused = it },
                                         { search.save() },
-                                        if (metrics.desktop) scrollSerial else null,
+                                        focusSerial = if (desktop || metrics.desktop) scrollSerial else null,
+                                        focusOnEntry = desktop && active,
                                     )
                                 }
                                 if (chrome != null) {
-                                    Spacer(Modifier.width(64.dp).height(44.dp).windowDragArea())
-                                    Spacer(Modifier.width(chrome.controlsInset + 10.dp - metrics.edge))
+                                    WindowDragArea(Modifier.width(64.dp).height(44.dp))
+                                    Spacer(Modifier.width(chrome.controlsInset + DesktopBarInset - metrics.edge))
                                 }
                             }
                             if (showScope) {

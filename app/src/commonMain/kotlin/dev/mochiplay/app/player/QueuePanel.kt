@@ -91,6 +91,8 @@ data class QueueCapabilities(
     val crossfadeLabel: String? = null
 )
 
+private val queueRowInset = 8.dp
+private val queueRowHeight = 58.dp
 /**
  * Queue panel faithfully matching iOS 27.3.1 Apple Music (queue.png):
  * - Capability-filtered mode pill bar (Shuffle / Repeat / Autoplay / Transition)
@@ -123,8 +125,8 @@ fun QueuePanel(
 ) {
     var historyExpanded by remember { mutableStateOf(false) }
 
-    val rowHeightDp = 58.dp
-    val rowHeightPx = with(LocalDensity.current) { rowHeightDp.toPx() }
+    val listEdge = (horizontalPadding - queueRowInset).coerceAtLeast(4.dp)
+    val rowHeightPx = with(LocalDensity.current) { queueRowHeight.toPx() }
     var draggedIndex by remember { mutableIntStateOf(-1) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
 
@@ -221,7 +223,7 @@ fun QueuePanel(
         ) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = horizontalPadding, end = horizontalPadding, top = 4.dp, bottom = 22.dp)
+                contentPadding = PaddingValues(start = listEdge, end = listEdge, top = 4.dp, bottom = 22.dp)
             ) {
                 // Collapsible History section
                 if (capabilities.hasHistory && history.isNotEmpty()) {
@@ -231,7 +233,7 @@ fun QueuePanel(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable(role = Role.Button) { historyExpanded = !historyExpanded }
-                                .padding(vertical = 8.dp),
+                                .padding(horizontal = queueRowInset, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -287,7 +289,7 @@ fun QueuePanel(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 2.dp, bottom = 8.dp),
+                            .padding(horizontal = queueRowInset).padding(top = 2.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -325,7 +327,7 @@ fun QueuePanel(
                             text = if (autoplayQueue.isNotEmpty()) text(Res.string.player_queue_empty_manual) else text(Res.string.player_queue_empty),
                             color = palette.onBackgroundSubtle,
                             style = MochiTheme.textStyles.footnote.copy(fontSize = 13.5.sp, lineHeight = 18.sp),
-                            modifier = Modifier.padding(vertical = 12.dp)
+                            modifier = Modifier.padding(horizontal = queueRowInset, vertical = 12.dp)
                         )
                     }
                 } else {
@@ -399,7 +401,7 @@ fun QueuePanel(
                                 .height(60.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable(role = Role.Button, onClick = onAddToQueue)
-                                .padding(vertical = 6.dp),
+                                .padding(horizontal = queueRowInset, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
@@ -429,7 +431,7 @@ fun QueuePanel(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 18.dp, bottom = 8.dp),
+                                .padding(horizontal = queueRowInset).padding(top = 18.dp, bottom = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Row(
@@ -515,11 +517,11 @@ private fun QueueTrackRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(58.dp)
+            .height(queueRowHeight)
             .clip(RoundedCornerShape(10.dp))
             .clickable(role = Role.Button, onClick = onClick)
             .alpha(if (dimmed) 0.72f else 1f)
-            .padding(vertical = 5.dp),
+            .padding(horizontal = queueRowInset, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {

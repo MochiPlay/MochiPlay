@@ -84,7 +84,31 @@ internal val hairline: Color @Composable get() = LocalContentColor.current.copy(
 internal val well: Color @Composable get() = LocalContentColor.current.copy(alpha = .07f)
 internal val accent: Color @Composable get() = MochiTheme.colorScheme.primary
 
-internal val trailingIconShift = 12.dp
+internal val rowInset = 8.dp
+internal val rowShape = RoundedCornerShape(12.dp)
+
+/** Keep the content on the page grid, borrowing the inner gutter from both margins.
+ * The divider sits between hit targets, outside their rounded clip and hover indication. */
+@Composable
+internal fun BrowseRow(
+    modifier: Modifier = Modifier,
+    edge: Dp = rowInset,
+    interaction: Modifier = Modifier,
+    minHeight: Dp = 56.dp,
+    dividerStart: Dp? = null,
+    dividerColor: Color = hairline,
+    content: @Composable RowScope.() -> Unit,
+) {
+    Column(modifier.fillMaxWidth().padding(horizontal = (edge - rowInset).coerceAtLeast(0.dp))) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 1.dp).clip(rowShape).then(interaction)
+            .heightIn(min = minHeight).padding(horizontal = rowInset),
+            verticalAlignment = Alignment.CenterVertically, content = content)
+        if (dividerStart != null) {
+            MochiHorizontalDivider(Modifier.padding(start = rowInset + dividerStart, end = rowInset),
+                thickness = Dp.Hairline, color = dividerColor)
+        }
+    }
+}
 
 /** Unified Apple Music-aligned large title style used across Home, Library, and sub-pages. */
 @Composable
@@ -209,11 +233,14 @@ internal fun ChoicePopup(expanded: Boolean, choices: List<Choice>, dismiss: () -
 @Composable
 internal fun ChoiceContext(choices: List<Choice>, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     var pointer by remember { mutableStateOf<IntOffset?>(null) }
+    val items = remember(choices) { choices.menuItems() }
     Box(modifier) {
         MochiContextMenu(
-            items = choices.menuItems(), onItemClick = { choices[it].action() },
+            items = items, onItemClick = { choices[it].action() },
             modifier = if (choices.isEmpty()) Modifier else Modifier.onSecondaryPress { pointer = it },
             enabled = pointer == null, behavior = choiceBehavior, menuWidth = choiceWidth,
+            // Keep the menu's own glass and gestures, but avoid a second, full-window live blur on phones.
+            blurBackdrop = LocalBrowseSize.current.desktop,
             shape = RoundedCornerShape(8.dp), cornerRadius = 8.dp, content = content,
         )
         pointer?.let { position ->
@@ -259,10 +286,10 @@ internal fun SectionTitle(
     title: String, onOpen: (() -> Unit)? = null, trailing: @Composable RowScope.() -> Unit = {},
 ) {
     val m = LocalBrowseSize.current
-    Row(Modifier.fillMaxWidth().padding(horizontal = m.edge).padding(top = 15.dp),
+    Row(Modifier.fillMaxWidth().padding(start = m.edge - rowInset, end = m.edge).padding(top = 15.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp)).semantics { heading() }
-            .then(if (onOpen != null) Modifier.clickable(role = Role.Button, onClick = onOpen) else Modifier),
+            .then(if (onOpen != null) Modifier.clickable(role = Role.Button, onClick = onOpen) else Modifier).padding(horizontal = rowInset),
             verticalAlignment = Alignment.CenterVertically) {
             Label(title, Modifier.weight(1f, fill = false), if (m.desktop) 22 else 20, weight = FontWeight.Bold, lines = 2)
             if (onOpen != null) {
@@ -318,11 +345,11 @@ internal fun Shelf(
 
 /** A lazy vertical grid sharing the page scroll; no nested vertical scrolling. */
 internal fun <T> LazyListScope.tiles(
-    items: List<T>, m: BrowseSize, columns: Int, spacing: Dp = 16.dp,
+    items: List<T>, m: BrowseSize, columns: Int, spacing: Dp = 16.dp, edge: Dp = m.edge,
     content: @Composable (T) -> Unit,
 ) {
     items((items.size + columns - 1) / columns) { row ->
-        Row(Modifier.fillMaxWidth().padding(horizontal = m.edge).padding(bottom = spacing),
+        Row(Modifier.fillMaxWidth().padding(horizontal = edge).padding(bottom = spacing),
             horizontalArrangement = Arrangement.spacedBy(m.gap)) {
             repeat(columns) { column ->
                 Box(Modifier.weight(1f)) { items.getOrNull(row * columns + column)?.let { content(it) } }
@@ -347,18 +374,12 @@ internal fun EmptyPage(icon: String, title: String, subtitle: String = "", actio
 
 @Composable
 internal fun NavLine(label: String, icon: String, subtitle: String = "", tabularSubtitle: Boolean = false, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).browseClick(onClick = onClick),
-        verticalAlignment = Alignment.CenterVertically) {
+    BrowseRow(interaction = Modifier.browseClick(onClick = onClick), dividerStart = 42.dp) {
         Box(Modifier.width(28.dp), contentAlignment = Alignment.Center) { Glyph(icon, size = 23.dp) }
         Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Row(Modifier.heightIn(min = 56.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Label(label, Modifier.weight(1f), size = 18, lines = 2)
-                if (subtitle.isNotBlank()) Label(subtitle, Modifier.padding(start = 8.dp), size = 14, color = muted, tabular = tabularSubtitle)
-                Spacer(Modifier.width(5.dp))
-                Arrow()
-            }
-            MochiHorizontalDivider(color = hairline, thickness = Dp.Hairline)
-        }
+        Label(label, Modifier.weight(1f).padding(vertical = 8.dp), size = 18, lines = 2)
+        if (subtitle.isNotBlank()) Label(subtitle, Modifier.padding(start = 8.dp), size = 14, color = muted, tabular = tabularSubtitle)
+        Spacer(Modifier.width(5.dp))
+        Arrow()
     }
 }

@@ -2,13 +2,11 @@ package dev.mochiplay.app.offline
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -27,8 +25,11 @@ import dev.mochiplay.app.DialogId
 import dev.mochiplay.app.Glyph
 import dev.mochiplay.app.MusicButton
 import dev.mochiplay.app.PageId
+import dev.mochiplay.app.topBarContentPadding
 import dev.mochiplay.app.browse.Arrow
 import dev.mochiplay.app.browse.BrowseIconButton
+import dev.mochiplay.app.browse.BrowseRow
+import dev.mochiplay.app.browse.rowInset
 import dev.mochiplay.app.browse.BrowseTextButton
 import dev.mochiplay.app.browse.Choice
 import dev.mochiplay.app.browse.ChoicePopup
@@ -53,7 +54,6 @@ import ui.feice.mochi.basic.MochiDialog
 import ui.feice.mochi.basic.MochiDialogAction
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.MochiDialogScrollContent
-import ui.feice.mochi.basic.MochiHorizontalDivider
 import ui.feice.mochi.basic.MochiProgressBar
 import ui.feice.mochi.basic.MochiProgressRing
 import ui.feice.mochi.basic.MochiStepSlider
@@ -172,9 +172,10 @@ fun DownloadsScreen(store: AppStore, wide: Boolean, modifier: Modifier = Modifie
             },
         ) {
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(edge, statusTop + 64.dp, edge, bottomPadding + 24.dp)) {
+        val listEdge = edge - rowInset
+        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(listEdge, statusTop + topBarContentPadding(64.dp), listEdge, bottomPadding + 24.dp)) {
             item {
-                Text(text(Res.string.offline_downloaded), Modifier.semantics { heading() }, style = dev.mochiplay.app.browse.pageTitleStyle(),
+                Text(text(Res.string.offline_downloaded), Modifier.padding(horizontal = rowInset).semantics { heading() }, style = dev.mochiplay.app.browse.pageTitleStyle(),
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 val fraction = (space.used.toFloat() / space.budget).coerceIn(0f, 1f)
                 val place = space.directories[space.directory] ?: text(Res.string.offline_location_unavailable)
@@ -182,7 +183,7 @@ fun DownloadsScreen(store: AppStore, wide: Boolean, modifier: Modifier = Modifie
                 val budget = sizeText(space.budget)
                 val remaining = space.available?.let { sizeText(it) }
                 MochiButton(onClick = { show(Prompt.Settings) }, style = MochiButtonStyle.Tonal,
-                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = rowInset).padding(top = 10.dp, bottom = 12.dp),
                     contentPadding = PaddingValues(16.dp), cornerRadius = 16.dp,
                     behavior = MochiButtonDefaults.behavior(yieldToScroll = true)) {
                     Column(Modifier.fillMaxWidth()) {
@@ -210,7 +211,7 @@ fun DownloadsScreen(store: AppStore, wide: Boolean, modifier: Modifier = Modifie
                 }
             }
             if (rows.isEmpty()) item {
-                Column(Modifier.fillMaxWidth().padding(top = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = rowInset).padding(top = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Glyph("arrow-down-circle", size = 56.dp, tint = muted, filled = false)
                     Spacer(Modifier.height(16.dp))
                     Text(text(Res.string.offline_empty), style = styles.titleLarge.copy(fontSize = 20.sp, lineHeight = 24.sp,
@@ -225,7 +226,7 @@ fun DownloadsScreen(store: AppStore, wide: Boolean, modifier: Modifier = Modifie
                 if (group.isEmpty()) continue
                 val queue = group === pending
                 item {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                    Row(Modifier.fillMaxWidth().padding(horizontal = rowInset).heightIn(min = 52.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(if (queue) text(Res.string.offline_queue) else text(Res.string.offline_music),
                             Modifier.weight(1f).semantics { heading() }, maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -239,8 +240,8 @@ fun DownloadsScreen(store: AppStore, wide: Boolean, modifier: Modifier = Modifie
                         if (!queue && playable.isNotEmpty()) QueueButton(text(Res.string.offline_play_all), "play") { play(playable.first()) }
                     }
                 }
-                items(group, key = { it.track.ref.toString() }) { row ->
-                    DownloadRow(store, row, desktop, { play(row.track) }, { show(Prompt.Remove(row.track)) })
+                itemsIndexed(group, key = { _, row -> row.track.ref.toString() }) { index, row ->
+                    DownloadRow(store, row, desktop, index < group.lastIndex, { play(row.track) }, { show(Prompt.Remove(row.track)) })
                 }
             }
         }
@@ -268,7 +269,7 @@ private fun QueueButton(label: String, icon: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun DownloadRow(store: AppStore, row: DownloadItem, wide: Boolean, play: () -> Unit, remove: () -> Unit) {
+private fun DownloadRow(store: AppStore, row: DownloadItem, wide: Boolean, divider: Boolean, play: () -> Unit, remove: () -> Unit) {
     val track = row.track
     val downloads = store.downloads
     val colors = MochiTheme.colorScheme
@@ -309,11 +310,15 @@ private fun DownloadRow(store: AppStore, row: DownloadItem, wide: Boolean, play:
         })
         if (row.saved != null) add(Choice(text(Res.string.offline_remove), "trash", action = remove))
     }
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-        .browseClick(if (playable) text(Res.string.offline_play_saved) else text(Res.string.offline_more), { menu = true }) { if (playable) play() else menu = true }
-        .padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-        Art(track.cover, Modifier.size(if (wide) 62.dp else 54.dp), 8.dp)
-        Spacer(Modifier.width(12.dp))
+    val coverSize = if (wide) 62.dp else 54.dp
+    val gap = 12.dp
+    BrowseRow(
+        interaction = Modifier.browseClick(if (playable) text(Res.string.offline_play_saved) else text(Res.string.offline_more),
+            { menu = true }) { if (playable) play() else menu = true }.padding(vertical = 9.dp),
+        dividerStart = (coverSize + gap).takeIf { divider }, dividerColor = muted.copy(.18f),
+    ) {
+        Art(track.cover, Modifier.size(coverSize), 8.dp)
+        Spacer(Modifier.width(gap))
         Column(Modifier.weight(1f)) {
             Text(track.title, style = styles.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 color = if (store.current?.ref == track.ref) primary else LocalContentColor.current)
@@ -345,7 +350,6 @@ private fun DownloadRow(store: AppStore, row: DownloadItem, wide: Boolean, play:
             ChoicePopup(menu, choices) { menu = false }
         }
     }
-    MochiHorizontalDivider(Modifier.padding(start = if (wide) 74.dp else 66.dp), thickness = Dp.Hairline, color = muted.copy(.18f))
 }
 
 @Composable

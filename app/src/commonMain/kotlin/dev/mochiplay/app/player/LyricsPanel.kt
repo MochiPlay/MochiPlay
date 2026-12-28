@@ -94,7 +94,8 @@ fun LyricsPanel(
     onVocalLevelChange: ((Float) -> Unit)? = null,
     reduceMotion: Boolean = false,
     highContrast: Boolean = false,
-    horizontalPadding: Dp = 24.dp
+    horizontalPadding: Dp = 24.dp,
+    controlsVisible: Boolean = true
 ) {
     val readyDoc = (state as? LyricsUiState.Ready)?.document
     val showChipRow = readyDoc != null && readyDoc.lines.isNotEmpty() && (
@@ -195,36 +196,38 @@ fun LyricsPanel(
                         }
 
                         if (showChipRow) {
-                            MochiChipGroup(
-                                modifier = Modifier.fillMaxWidth(),
-                                contentPadding = PaddingValues(horizontal = horizontalPadding, vertical = 4.dp)
-                            ) {
-                                if (displayOptions.canToggleTranslation && state.document.hasTranslation && onToggleTranslation != null) {
-                                    LyricsOptionChip(
-                                        label = text(Res.string.player_lyrics_chip_translation),
-                                        active = displayOptions.showTranslation,
-                                        palette = palette,
-                                        contentDescription = if (displayOptions.showTranslation) text(Res.string.player_lyrics_translation_hide) else text(Res.string.player_lyrics_translation_show),
-                                        onClick = onToggleTranslation
-                                    )
-                                }
-                                if (displayOptions.canToggleRomanization && state.document.hasRomanization && onToggleRomanization != null) {
-                                    LyricsOptionChip(
-                                        label = text(Res.string.player_lyrics_chip_romanization),
-                                        active = displayOptions.showRomanization,
-                                        palette = palette,
-                                        contentDescription = if (displayOptions.showRomanization) text(Res.string.player_lyrics_romanization_hide) else text(Res.string.player_lyrics_romanization_show),
-                                        onClick = onToggleRomanization
-                                    )
-                                }
-                                if (displayOptions.canAdjustFontSize && onCycleFontSize != null) {
-                                    LyricsOptionChip(
-                                        label = "A",
-                                        active = displayOptions.fontSize.value > 34f,
-                                        palette = palette,
-                                        contentDescription = text(Res.string.player_lyrics_font_size),
-                                        onClick = onCycleFontSize
-                                    )
+                            LyricsControlsVisibility(controlsVisible, reduceMotion) {
+                                MochiChipGroup(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentPadding = PaddingValues(horizontal = horizontalPadding, vertical = 4.dp)
+                                ) {
+                                    if (displayOptions.canToggleTranslation && state.document.hasTranslation && onToggleTranslation != null) {
+                                        LyricsOptionChip(
+                                            label = text(Res.string.player_lyrics_chip_translation),
+                                            active = displayOptions.showTranslation,
+                                            palette = palette,
+                                            contentDescription = if (displayOptions.showTranslation) text(Res.string.player_lyrics_translation_hide) else text(Res.string.player_lyrics_translation_show),
+                                            onClick = onToggleTranslation
+                                        )
+                                    }
+                                    if (displayOptions.canToggleRomanization && state.document.hasRomanization && onToggleRomanization != null) {
+                                        LyricsOptionChip(
+                                            label = text(Res.string.player_lyrics_chip_romanization),
+                                            active = displayOptions.showRomanization,
+                                            palette = palette,
+                                            contentDescription = if (displayOptions.showRomanization) text(Res.string.player_lyrics_romanization_hide) else text(Res.string.player_lyrics_romanization_show),
+                                            onClick = onToggleRomanization
+                                        )
+                                    }
+                                    if (displayOptions.canAdjustFontSize && onCycleFontSize != null) {
+                                        LyricsOptionChip(
+                                            label = "A",
+                                            active = displayOptions.fontSize.value > 34f,
+                                            palette = palette,
+                                            contentDescription = text(Res.string.player_lyrics_font_size),
+                                            onClick = onCycleFontSize
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -234,7 +237,7 @@ fun LyricsPanel(
         }
 
         // Optional vertical vocal-reduction pill matching lyrics.png (only when source supports VOCALS)
-        if (vocalControl != null && onVocalLevelChange != null) {
+        if (controlsVisible && vocalControl != null && onVocalLevelChange != null) {
             VocalControlPill(
                 state = vocalControl,
                 palette = palette,

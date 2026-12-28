@@ -1,13 +1,16 @@
 package dev.mochiplay.app.player
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,6 +33,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -47,6 +52,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -57,18 +64,27 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.mochiplay.app.DesktopBarInset
+import dev.mochiplay.app.LocalWindowChrome
 import dev.mochiplay.i18n.*
 import dev.mochiplay.lyrics.LyricsLine
 import dev.mochiplay.lyrics.LyricsPlayback
 import dev.mochiplay.provider.AudioFormat
 import dev.mochiplay.provider.AudioVariant
 import dev.mochiplay.provider.Track
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.receiveAsFlow
 import ui.feice.mochi.basic.MochiButtonDefaults
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiIconButton
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.icons.MochiIconStyle
 import ui.feice.mochi.icons.MochiIonicon
+import ui.feice.mochi.effect.glass.mochiBackdropSource
+import ui.feice.mochi.effect.glass.rememberMochiBarBackdrop
 import ui.feice.mochi.theme.MochiTheme
 
 enum class NowPlayingMode { ARTWORK, LYRICS, QUEUE }
@@ -168,6 +184,7 @@ fun NowPlayingSheet(
     state: NowPlayingUiState,
     actions: NowPlayingActions,
     modifier: Modifier = Modifier,
+    expanded: Boolean = true,
     artworkContent: @Composable (Track, Dp, Boolean, Modifier) -> Unit = { t, r, _, m ->
         DefaultArtworkPlaceholder(t, r, m)
     }
@@ -178,6 +195,10 @@ fun NowPlayingSheet(
         bitmap = state.artworkBitmap,
         highContrast = state.highContrast
     )
+
+    val controls = dev.mochiplay.app.LocalWindowControlPalettes.current
+    val backdrop = if (expanded && controls != null) rememberMochiBarBackdrop(palette.topColor) else null
+    if (expanded) controls?.Player(palette, backdrop)
 
     var showQualitySheet by remember { mutableStateOf(false) }
     val handleQualityClick: () -> Unit = {
@@ -232,6 +253,7 @@ fun NowPlayingSheet(
     Box(modifier.fillMaxSize()) {
         PlayerDynamicBackground(
             palette = palette,
+            modifier = Modifier.mochiBackdropSource(backdrop),
             animateOrbs = !state.reduceMotion,
             highContrast = state.highContrast
         ) {
@@ -270,14 +292,19 @@ fun NowPlayingSheet(
                         )
                     }
 
+                    val autoHide = expanded && state.activeMode == NowPlayingMode.LYRICS
+                    val controlsVisible = remember(autoHide) { mutableStateOf(true) }
+                    val activity = if (autoHide) Modifier.observeLyricsActivity(controlsVisible) else Modifier
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
+                            .then(activity)
                             .statusBarsPadding()
                             .navigationBarsPadding()
                     ) {
-                        // Top drag handle bar (always draggable to dismiss)
-                        Box(
+                        if (LocalWindowChrome.current != null) {
+                            PlayerDismissBar(actions.onDismiss, palette, verticalDismissModifier, compactHeight)
+                        } else Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .then(verticalDismissModifier)
@@ -382,6 +409,7 @@ fun NowPlayingSheet(
                                                 onVocalLevelChange = actions.onVocalLevelChange,
                                                 reduceMotion = state.reduceMotion,
                                                 highContrast = state.highContrast,
+                                                controlsVisible = controlsVisible.value,
                                                 horizontalPadding = contentHorizontal,
                                                 modifier = Modifier.weight(1f).fillMaxWidth()
                                             )
@@ -433,87 +461,88 @@ fun NowPlayingSheet(
                             }
                         }
 
-                        // Anchored bottom controls (never jump across Artwork / Lyrics / Queue!)
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = controlHorizontal)
-                                .padding(bottom = if (compactHeight) 8.dp else 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(if (compactHeight) 4.dp else 10.dp)
-                        ) {
-                            PlayerProgressSection(
-                                positionMs = state.playback.positionMs,
-                                durationMs = durationMs,
-                                format = state.playback.format,
-                                onSeek = actions.onSeek,
-                                enabled = state.canSeek,
-                                isLive = isLive,
-                                buffering = state.playback.buffering,
-                                reduceMotion = state.reduceMotion,
-                                modeHint = state.modeHint,
-                                palette = palette,
-                                onQualityClick = handleQualityClick,
-                                resetKey = state.track.ref,
-                                compact = compactHeight
-                            )
+                        LyricsControlsVisibility(controlsVisible.value, state.reduceMotion) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = controlHorizontal)
+                                    .padding(bottom = if (compactHeight) 8.dp else 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(if (compactHeight) 4.dp else 10.dp)
+                            ) {
+                                PlayerProgressSection(
+                                    positionMs = state.playback.positionMs,
+                                    durationMs = durationMs,
+                                    format = state.playback.format,
+                                    onSeek = actions.onSeek,
+                                    enabled = state.canSeek,
+                                    isLive = isLive,
+                                    buffering = state.playback.buffering,
+                                    reduceMotion = state.reduceMotion,
+                                    modeHint = state.modeHint,
+                                    palette = palette,
+                                    onQualityClick = handleQualityClick,
+                                    resetKey = state.track.ref,
+                                    compact = compactHeight
+                                )
 
-                            if (!compactHeight) Spacer(Modifier.height(2.dp))
+                                if (!compactHeight) Spacer(Modifier.height(2.dp))
 
-                            PlayerTransportControls(
-                                playing = state.playback.playing,
-                                onPlayPause = actions.onPlayPause,
-                                onPrevious = actions.onPrevious,
-                                onNext = actions.onNext,
-                                canPrevious = state.canPrevious && !isLive,
-                                canNext = state.canNext && !isLive,
-                                iconColor = palette.onBackground,
-                                reduceMotion = state.reduceMotion,
-                                compact = compactHeight
-                            )
-
-                            if (!veryCompactHeight) {
-                                if (!compactHeight) Spacer(Modifier.height(4.dp))
-
-                                PlayerVolumeSlider(
-                                    volume = state.playback.volume,
-                                    onVolumeChange = actions.onVolumeChange,
-                                    enabled = state.canVolume,
-                                    iconColor = palette.onBackgroundSubtle,
-                                    trackColor = palette.controlTrack,
-                                    activeColor = palette.controlActive,
+                                PlayerTransportControls(
+                                    playing = state.playback.playing,
+                                    onPlayPause = actions.onPlayPause,
+                                    onPrevious = actions.onPrevious,
+                                    onNext = actions.onNext,
+                                    canPrevious = state.canPrevious && !isLive,
+                                    canNext = state.canNext && !isLive,
+                                    iconColor = palette.onBackground,
                                     reduceMotion = state.reduceMotion,
                                     compact = compactHeight
                                 )
-                            }
 
-                            if (!compactHeight) Spacer(Modifier.height(2.dp))
+                                if (!veryCompactHeight) {
+                                    if (!compactHeight) Spacer(Modifier.height(4.dp))
 
-                            PlayerBottomToolbar(
-                                activeMode = state.activeMode,
-                                lyricsSelected = state.lyricsSelected,
-                                lyricsUnavailable = state.lyricsUnavailable,
-                                palette = palette,
-                                canLyrics = state.canLyrics,
-                                canOutput = state.canOutput,
-                                canQueue = state.canQueue,
-                                showQueueRepeatBadge = showRepeatBadgeOnToolbar,
-                                routeLabel = state.routeLabel,
-                                compact = compactHeight,
-                                onLyricsClick = {
-                                    if (actions.onLyricsClick != null) actions.onLyricsClick.invoke()
-                                    else actions.onModeChange(
-                                        if (state.activeMode == NowPlayingMode.LYRICS) NowPlayingMode.ARTWORK
-                                        else NowPlayingMode.LYRICS
-                                    )
-                                },
-                                onOutputClick = actions.onOutputClick,
-                                onQueueClick = {
-                                    actions.onModeChange(
-                                        if (state.activeMode == NowPlayingMode.QUEUE) NowPlayingMode.ARTWORK
-                                        else NowPlayingMode.QUEUE
+                                    PlayerVolumeSlider(
+                                        volume = state.playback.volume,
+                                        onVolumeChange = actions.onVolumeChange,
+                                        enabled = state.canVolume,
+                                        iconColor = palette.onBackgroundSubtle,
+                                        trackColor = palette.controlTrack,
+                                        activeColor = palette.controlActive,
+                                        reduceMotion = state.reduceMotion,
+                                        compact = compactHeight
                                     )
                                 }
-                            )
+
+                                if (!compactHeight) Spacer(Modifier.height(2.dp))
+
+                                PlayerBottomToolbar(
+                                    activeMode = state.activeMode,
+                                    lyricsSelected = state.lyricsSelected,
+                                    lyricsUnavailable = state.lyricsUnavailable,
+                                    palette = palette,
+                                    canLyrics = state.canLyrics,
+                                    canOutput = state.canOutput,
+                                    canQueue = state.canQueue,
+                                    showQueueRepeatBadge = showRepeatBadgeOnToolbar,
+                                    routeLabel = state.routeLabel,
+                                    compact = compactHeight,
+                                    onLyricsClick = {
+                                        if (actions.onLyricsClick != null) actions.onLyricsClick.invoke()
+                                        else actions.onModeChange(
+                                            if (state.activeMode == NowPlayingMode.LYRICS) NowPlayingMode.ARTWORK
+                                            else NowPlayingMode.LYRICS
+                                        )
+                                    },
+                                    onOutputClick = actions.onOutputClick,
+                                    onQueueClick = {
+                                        actions.onModeChange(
+                                            if (state.activeMode == NowPlayingMode.QUEUE) NowPlayingMode.ARTWORK
+                                            else NowPlayingMode.QUEUE
+                                        )
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -534,6 +563,81 @@ fun NowPlayingSheet(
             selectedVariantId = state.selectedVariantId,
             onDismiss = { showQualitySheet = false }
         )
+    }
+}
+
+private const val LyricsControlsIdleMs = 5_000L
+
+@Composable
+private fun Modifier.observeLyricsActivity(controlsVisible: MutableState<Boolean>): Modifier {
+    // Only actual input resets the timeout, never playback ticks or automatic lyric scrolling.
+    val touches = remember { Channel<Boolean>(Channel.CONFLATED) }
+    LaunchedEffect(touches) {
+        touches.receiveAsFlow().onStart { emit(false) }.collectLatest { pressed ->
+            controlsVisible.value = true
+            if (!pressed) {
+                delay(LyricsControlsIdleMs)
+                controlsVisible.value = false
+            }
+        }
+    }
+    return pointerInput(touches) {
+        awaitPointerEventScope {
+            while (true) {
+                // Observe before child gestures without consuming lyric taps, drags or slider input.
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.type == PointerEventType.Scroll || event.changes.any { it.pressed != it.previousPressed }) {
+                    touches.trySend(event.changes.any { it.pressed })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun LyricsControlsVisibility(visible: Boolean, reduceMotion: Boolean, content: @Composable () -> Unit) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = if (reduceMotion) fadeIn(tween(100)) else
+            expandVertically(tween(240), expandFrom = Alignment.Top) + fadeIn(tween(180)),
+        exit = if (reduceMotion) fadeOut(tween(90)) else
+            shrinkVertically(tween(240), shrinkTowards = Alignment.Top) + fadeOut(tween(160))
+    ) { content() }
+}
+
+@Composable
+private fun PlayerDismissBar(
+    onDismiss: () -> Unit,
+    palette: PlayerThemePalette,
+    verticalDismissModifier: Modifier,
+    compactHeight: Boolean
+) {
+    val desktopChrome = LocalWindowChrome.current != null
+    Row(
+        modifier = Modifier.fillMaxWidth().then(verticalDismissModifier).padding(
+            horizontal = if (desktopChrome) DesktopBarInset else 24.dp,
+            vertical = if (desktopChrome) DesktopBarInset else if (compactHeight) 6.dp else 8.dp,
+        ),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        MochiIconButton(
+            onClick = onDismiss,
+            size = if (desktopChrome) MochiButtonDefaults.BarItemSize else 40.dp,
+            style = MochiButtonStyle.Tonal,
+            colors = MochiButtonDefaults.colors(MochiButtonStyle.Tonal).copy(
+                container = Color.White.copy(alpha = 0.14f),
+                content = palette.onBackground
+            ),
+            modifier = Modifier.semantics { contentDescription = text(Res.string.player_close_fullscreen) }
+        ) {
+            MochiIonicon(
+                name = "chevron-forward",
+                modifier = Modifier.rotate(90f),
+                style = MochiIconStyle.Outline,
+                tint = palette.onBackground,
+                size = 20.dp
+            )
+        }
     }
 }
 
@@ -564,34 +668,7 @@ private fun WideNowPlayingContent(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // Minimal top close strip on wide desktop fullscreen (Mochi icon + semantics)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(verticalDismissModifier)
-                    .padding(horizontal = 24.dp, vertical = if (compactHeight) 6.dp else 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Start
-            ) {
-                MochiIconButton(
-                    onClick = actions.onDismiss,
-                    size = 40.dp,
-                    style = MochiButtonStyle.Tonal,
-                    colors = MochiButtonDefaults.colors(MochiButtonStyle.Tonal).copy(
-                        container = Color.White.copy(alpha = 0.14f),
-                        content = palette.onBackground
-                    ),
-                    modifier = Modifier.semantics { contentDescription = text(Res.string.player_close_fullscreen) }
-                ) {
-                    MochiIonicon(
-                        name = "chevron-forward",
-                        modifier = Modifier.rotate(90f),
-                        style = MochiIconStyle.Outline,
-                        tint = palette.onBackground,
-                        size = 20.dp
-                    )
-                }
-            }
+            PlayerDismissBar(actions.onDismiss, palette, verticalDismissModifier, compactHeight)
 
             Row(
                 modifier = Modifier

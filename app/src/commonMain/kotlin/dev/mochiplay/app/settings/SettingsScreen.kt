@@ -60,7 +60,9 @@ fun SettingsScreen(store: AppStore, wide: Boolean, modifier: Modifier = Modifier
         val split = wide && maxWidth >= 840.dp
         val edge = if (wide && maxWidth >= 600.dp) 32.dp else if (maxWidth < 360.dp) 14.dp else 16.dp
         val gap = Arrangement.spacedBy(20.dp)
-        Box(Modifier.widthIn(max = if (split) 1160.dp else 740.dp).fillMaxSize()) {
+        val limit = Modifier.widthIn(max = if (split) 1160.dp else 740.dp)
+        val desktop = LocalWindowChrome.current != null
+        Box((if (desktop) Modifier else limit).fillMaxSize()) {
             dev.mochiplay.app.browse.GlassTopBarScaffold(
                 edge = edge,
                 progress = collapse,
@@ -77,9 +79,9 @@ fun SettingsScreen(store: AppStore, wide: Boolean, modifier: Modifier = Modifier
                 },
             ) {
                 val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-                Column(Modifier.fillMaxSize()
+                Column(Modifier.align(Alignment.TopCenter).then(if (desktop) limit else Modifier).fillMaxSize()
                     .verticalScroll(scroll)
-                    .padding(start = edge, end = edge, top = statusTop + 64.dp, bottom = bottomPadding + 32.dp), gap) {
+                    .padding(start = edge, end = edge, top = statusTop + topBarContentPadding(64.dp), bottom = bottomPadding + 32.dp), gap) {
                     MochiText(page.label, Modifier.semantics { heading() }, style = dev.mochiplay.app.browse.pageTitleStyle(),
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                     key(page, store.provider.id, store.source.account, store.source.region) {

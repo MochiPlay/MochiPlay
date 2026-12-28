@@ -70,9 +70,9 @@ internal fun LazyListScope.sectionPage(b: Browser, ui: SectionUi) = with(b) {
             }
         }
     }
-    item { Heading(title) { Options(choices, "swap-vertical", text(Res.string.browse_sort), Modifier.offset(x = trailingIconShift)) } }
+    item { Heading(title) { Options(choices, "swap-vertical", text(Res.string.browse_sort)) } }
     if (categories.isNotEmpty()) {
-        tiles(categories.toList().sortedBy { it.first }, size, if (size.desktop) 2 else 1, spacing = 0.dp) { (name, items) ->
+        tiles(categories.toList().sortedBy { it.first }, size, if (size.desktop) 2 else 1, spacing = 0.dp, edge = size.edge - rowInset) { (name, items) ->
             val composer = key == "composers"
             NavLine(name, if (composer) "person" else "musical-notes", items.size.toString(), tabularSubtitle = true) {
                 section(if (composer) "composer:$name" else "library-genre:$name")

@@ -13,6 +13,7 @@ import dev.nucleusframework.media.control.MediaPlaybackStatus
 import java.io.File
 import java.net.URI
 import kotlin.math.abs
+import javax.swing.SwingUtilities
 
 /** Publish a single OS session. The app, not the system service, owns the queue. */
 internal class DesktopSystemControls(private val session: PlaybackSession) {
@@ -74,6 +75,10 @@ internal class DesktopSystemControls(private val session: PlaybackSession) {
     }
 
     private fun handle(event: MediaControlEvent) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater { handle(event) }
+            return
+        }
         val item = track ?: return
         val state = session.state.value
         when (event) {

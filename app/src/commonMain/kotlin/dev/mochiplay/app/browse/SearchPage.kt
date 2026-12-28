@@ -166,11 +166,13 @@ internal fun Browser.searchState(list: LazyListState): SearchUi {
 
 @Composable
 internal fun SearchBox(text: String, hint: String, onText: (String) -> Unit,
-    onFocused: (Boolean) -> Unit = {}, onSubmit: () -> Unit = {}, focusSerial: Int? = null) {
+    onFocused: (Boolean) -> Unit = {}, onSubmit: () -> Unit = {}, focusSerial: Int? = null, focusOnEntry: Boolean = false) {
     val focus = LocalFocusManager.current
     val requester = remember { FocusRequester() }
     val initialSerial = remember { focusSerial }
-    LaunchedEffect(focusSerial) { if (focusSerial != null && focusSerial != initialSerial) requester.requestFocus() }
+    LaunchedEffect(focusSerial) {
+        if (focusOnEntry || (focusSerial != null && focusSerial != initialSerial)) requester.requestFocus()
+    }
     val inherited = LocalMochiBackdrop.current
     val glassEnabled = MochiTheme.materials.bar != null
     // When embedded inside a scrolling list (e.g. Library albums/artists/songs), supply a safe local backdrop
@@ -297,7 +299,7 @@ internal fun LazyListScope.searchPage(b: Browser, ui: SearchUi) = with(b) {
             )
             Box(motion) {
                 SongRow(song, songs, subtitle = if (snippet == null) song.artist else "${song.artist} · $snippet",
-                    onPlay = { ui.save(); play(song, songs) })
+                    divider = i < songs.lastIndex, onPlay = { ui.save(); play(song, songs) })
             }
         }
     }
@@ -314,10 +316,7 @@ internal fun LazyListScope.searchPage(b: Browser, ui: SearchUi) = with(b) {
 
 @Composable
 private fun Browser.SearchTerm(text: String, use: () -> Unit, remove: (() -> Unit)? = null) {
-    val endInset = if (remove != null) (size.edge - trailingIconShift).coerceAtLeast(0.dp) else size.edge
-    Row(Modifier.fillMaxWidth().padding(start = size.edge, end = endInset).heightIn(min = 48.dp)
-        .clip(RoundedCornerShape(8.dp)).browseClick(onClick = use),
-        verticalAlignment = Alignment.CenterVertically) {
+    BrowseRow(edge = size.edge, minHeight = 48.dp, interaction = Modifier.browseClick(onClick = use)) {
         Glyph(if (remove == null) "search" else "time", tint = muted, size = 18.dp)
         Label(text, Modifier.weight(1f).padding(horizontal = 12.dp))
         if (remove != null) IconAction("close", text(Res.string.browse_remove_search), size = 17.dp, tint = muted, onClick = remove)

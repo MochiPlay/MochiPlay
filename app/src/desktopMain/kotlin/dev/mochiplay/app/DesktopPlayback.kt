@@ -23,7 +23,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,13 +40,13 @@ import org.openani.mediamp.mpv.MPVHandle
 import org.openani.mediamp.mpv.MpvMediampPlayer
 import org.openani.mediamp.mpv.compose.MpvMediampPlayerSurface
 import org.openani.mediamp.source.UriMediaData
+import okio.Path.Companion.toOkioPath
 
 /** All transport commands and publication run on the Swing event dispatch thread. */
-internal class DesktopPlayback(private val scope: CoroutineScope) : PlaybackSession {
+internal class DesktopDeck(private val scope: CoroutineScope) : PlaybackSession {
     private val current = MutableStateFlow(PlaybackState())
     override val state = current.asStateFlow()
     override var onTransport: (Transport) -> Unit = {}
-    private val controls = DesktopSystemControls(this)
     private var playback: Job? = null
     private var playWhenReady = false
     private var player by mutableStateOf<MpvMediampPlayer?>(null)
@@ -94,15 +93,13 @@ internal class DesktopPlayback(private val scope: CoroutineScope) : PlaybackSess
                 val source = if (file != null) {
                     withContext(Dispatchers.IO) {
                         if (!file.isFile || !file.canRead()) throw FileNotFoundException()
-                        file.sourceInfo()
+                        if (track.ref.provider == "local") track.variants.firstOrNull()?.format else file.sourceInfo()
                     }
                 } else {
                     request.variant?.format
                 }
                 val backend = engine.await()
                 player = backend
-                controls.attach(track)
-                controls.update(current.value)
                 backend.features.getOrFail(AudioLevelController).setVolume(current.value.volume)
                 playMedia(backend, file?.absolutePath ?: uriText, request, source)
             } catch (e: CancellationException) {
@@ -191,35 +188,35 @@ internal class DesktopPlayback(private val scope: CoroutineScope) : PlaybackSess
 
     override fun release() = dispatch {
         clear()
-        player?.close()
+        // The opening request may have been cancelled before it attached the native handle.
+        if (!engine.isActive && !engine.isCompleted) engine.cancel()
+        else if (!engine.isCancelled) scope.launch { engine.await().close() }
         player = null
         onTransport = {}
-        scope.cancel()
     }
 
     private fun clear() {
         playback?.cancel()
         playback = null
         player?.stopPlayback()
-        controls.detach()
         current.value = PlaybackState(volume = current.value.volume)
     }
 
     private fun fail(message: String) {
         player?.stopPlayback()
-        controls.detach()
         current.value = PlaybackState(ref = current.value.ref, error = message, volume = current.value.volume)
     }
 
     private fun dispatch(block: () -> Unit) {
-        scope.launch { block() }
+        if (javax.swing.SwingUtilities.isEventDispatchThread()) block() else scope.launch { block() }
     }
 
     private fun publish(state: PlaybackState) {
         current.value = state
-        controls.update(state)
     }
 }
+
+internal fun localAudioPath(uri: String) = if (uri.startsWith("file:", ignoreCase = true)) File(URI(uri)).toOkioPath() else null
 
 private fun PlaybackException.description(): String = when (code) {
     PlaybackErrorCode.ACCESS_DENIED -> text(Res.string.desktop_access_denied)

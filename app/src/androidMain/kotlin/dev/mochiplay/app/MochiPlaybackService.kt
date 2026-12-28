@@ -4,8 +4,6 @@ import android.app.PendingIntent
 import android.content.Intent
 import androidx.annotation.OptIn
 import androidx.compose.runtime.snapshotFlow
-import androidx.media3.common.AudioAttributes
-import androidx.media3.common.C
 import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -30,13 +28,7 @@ class MochiPlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val attributes = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
-        exo = ExoPlayer.Builder(this)
-            .setAudioAttributes(attributes, true)
-            .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_LOCAL)
-            .build()
+        exo = newPlaybackPlayer(this)
         val launch = requireNotNull(packageManager.getLaunchIntentForPackage(packageName))
         val activity = PendingIntent.getActivity(this, 0, launch,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -46,7 +38,10 @@ class MochiPlaybackService : MediaSessionService() {
             .build()
         // The app shares this process; there is no Activity-owned controller to bind the service.
         addSession(session)
-        playback.attach(exo)
+        playback.attach(exo) { next ->
+            exo = next
+            controls.follow(next)
+        }
         if (exo.mediaItemCount > 0) permissions = controls.watchPermissions()
     }
 
@@ -74,6 +69,8 @@ private class SystemControls(
     private val playback: AndroidPlayback,
     private val store: () -> AppStore
 ) : ForwardingSimpleBasePlayer(exo) {
+    fun follow(next: ExoPlayer) = setPlayer(next)
+
     private fun allowed(action: Action): Boolean {
         if (player.currentMediaItem == null) return false
         val app = store()
@@ -98,7 +95,9 @@ private class SystemControls(
             commands.addAll(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
                 Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD)
         }
-        return state.buildUpon().setAvailableCommands(commands.build()).build()
+        val result = state.buildUpon().setAvailableCommands(commands.build())
+        playback.transitionVolume?.let { result.setVolume(it) }
+        return result.build()
     }
 
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
@@ -119,6 +118,7 @@ private class SystemControls(
 
     override fun handleStop(): ListenableFuture<*> {
         playback.pause()
+        playback.finishTransition()
         return super.handleStop()
     }
 }

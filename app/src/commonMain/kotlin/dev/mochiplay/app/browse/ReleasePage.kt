@@ -12,7 +12,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import ui.feice.mochi.theme.LocalContentColor
 import ui.feice.mochi.theme.MochiTheme
-import ui.feice.mochi.basic.MochiHorizontalDivider
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,7 +30,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.mochiplay.app.Art
@@ -39,6 +37,7 @@ import dev.mochiplay.app.Glyph
 import dev.mochiplay.app.PageId
 import dev.mochiplay.app.player.*
 import dev.mochiplay.app.rememberCoverBitmap
+import dev.mochiplay.app.topBarContentPadding
 import dev.mochiplay.provider.*
 
 internal fun Browser.currentRecord(): Record? = when (route.page) {
@@ -59,10 +58,11 @@ internal fun LazyListScope.releasePage(
         item { EmptyPage("albums", text(Res.string.browse_not_found)) }
         return@with
     }
-    val displayEntry = if (resolvedNote.isNotBlank() && entry.note.isBlank()) entry.copy(note = resolvedNote) else entry
-    val tracks = displayEntry.tracks
+    val album = entry.kind == Kind.ALBUM
+    val albumTracks = if (album) AlbumTracks(entry.tracks) else null
+    val tracks = albumTracks?.queue ?: entry.tracks
+    val displayEntry = entry.copy(tracks = tracks, note = entry.note.ifBlank { resolvedNote })
     val artist = displayEntry.kind == Kind.ARTIST
-    val album = displayEntry.kind == Kind.ALBUM
     val immersive = album && albumScheme != null
     val chart = entry in index.charts
     item("release-header") {
@@ -76,11 +76,9 @@ internal fun LazyListScope.releasePage(
     }
     if (tracks.isEmpty()) item { EmptyPage("musical-notes", text(Res.string.browse_empty_songs)) }
     if (artist && tracks.isNotEmpty()) item { SectionTitle(text(Res.string.browse_top_songs)) }
-    if (album) {
-        val discs = tracks.groupBy { it.disc.coerceAtLeast(1) }.entries.sortedBy { it.key }
-        val orderedAll = discs.flatMap { (_, list) -> list.sortedWith(compareBy({ it.number }, { it.title })) }
-        discs.forEach { (disc, rawList) ->
-            val list = rawList.sortedWith(compareBy({ it.number }, { it.title }))
+    if (albumTracks != null) {
+        val discs = albumTracks.discs
+        discs.forEach { (disc, rows) ->
             if (discs.size > 1) item("disc-$disc") {
                 Column(Modifier.fillMaxWidth().padding(horizontal = size.edge).padding(top = 14.dp, bottom = 6.dp)) {
                     Label(
@@ -96,38 +94,28 @@ internal fun LazyListScope.releasePage(
                     )
                 }
             }
-            // Group classical multi-movement works sharing a common "Work: Movement" prefix (>= 2 tracks).
-            val workCounts = list.mapNotNull { t ->
-                val idx = t.title.indexOf(": ")
-                if (idx > 0) t.title.substring(0, idx) else null
-            }.groupingBy { it }.eachCount()
-            var lastWork: String? = null
-            list.forEach { song ->
-                val colon = song.title.indexOf(": ")
-                val candidateWork = if (colon > 0) song.title.substring(0, colon) else null
-                val work = candidateWork?.takeIf { (workCounts[it] ?: 0) >= 2 }
-                if (work != null && work != lastWork) {
-                    item("work-$disc-$work") {
-                        Label(
-                            work,
-                            Modifier.padding(horizontal = size.edge).padding(top = 12.dp, bottom = 4.dp),
-                            size = 14,
-                            color = if (immersive) albumScheme.onMuted else muted,
-                            weight = FontWeight.SemiBold,
-                            lines = 2,
-                        )
+            rows.forEachIndexed { i, row ->
+                val song = row.track
+                val header = row.heading
+                if (header != null) item("work-$disc-$i") {
+                    val secondary = if (immersive) albumScheme.onMuted else muted
+                    Column(Modifier.padding(horizontal = size.edge).padding(top = 14.dp, bottom = 4.dp)) {
+                        if (header.composer != null) {
+                            Label(header.composer, size = 13, color = secondary, weight = FontWeight.Medium, lines = 2)
+                        }
+                        if (header.work.isNotBlank()) {
+                            Label(header.work, Modifier.semantics { heading() }, size = 15,
+                                color = if (immersive) albumScheme.onBackground else LocalContentColor.current,
+                                weight = FontWeight.SemiBold, lines = 3)
+                        }
                     }
                 }
-                lastWork = work
-                val displaySong = if (work != null) song.copy(title = song.title.substring(colon + 2)) else song
-                item("track-${song.id}-${song.disc}-${song.number}") {
-                    // Per Apple Music 7.1.0 `AlbumPageController.getTrackSubTitle`: non-work tracks display artistName
-                    // even when matching the album artist; work movements show movement credit + artist when available.
-                    val byline = listOf(song.artist.takeIf { it.isNotBlank() }, song.credits["movement"]).caption()
+                item("track-$disc-$i-${song.id}") {
+                    val divider = i < rows.lastIndex && rows[i + 1].heading == null
                     if (immersive) {
-                        AlbumTrackRow(displaySong, orderedAll, number = song.number, subtitle = byline, scheme = albumScheme)
+                        AlbumTrackRow(song, tracks, row.title, albumScheme, divider)
                     } else {
-                        SongRow(displaySong, orderedAll, number = song.number, album = true, subtitle = byline)
+                        SongRow(song, tracks, number = song.number, album = true, displayTitle = row.title, divider = divider)
                     }
                 }
             }
@@ -168,13 +156,13 @@ internal fun LazyListScope.releasePage(
         if (label != null) item {
             val onMuted = if (immersive) albumScheme.onMuted else muted
             CompositionLocalProvider(LocalContentColor provides onMuted) {
-                Box(Modifier.padding(horizontal = size.edge)) { NavLine(label, "disc") { section("label:$label") } }
+                Box(Modifier.padding(horizontal = size.edge - rowInset)) { NavLine(label, "disc") { section("label:$label") } }
             }
         }
         if (tracks.size == 1 && app.can(Action.CREDITS, tracks.first())) item {
             val onBg = if (immersive) albumScheme.onBackground else LocalContentColor.current
             CompositionLocalProvider(LocalContentColor provides onBg) {
-                Box(Modifier.padding(horizontal = size.edge)) { NavLine(text(Res.string.browse_credits), "reader") { app.go(PageId.CREDITS, tracks.first().id) } }
+                Box(Modifier.padding(horizontal = size.edge - rowInset)) { NavLine(text(Res.string.browse_credits), "reader") { app.go(PageId.CREDITS, tracks.first().id) } }
             }
         }
         item {
@@ -240,7 +228,7 @@ private fun Browser.ImmersiveAlbumHeader(
                 Label(entry.title, Modifier.semantics { heading() }, 28, color = scheme.onBackground, weight = FontWeight.Bold, lines = 3)
                 if (entry.subtitle.isNotBlank()) {
                     val target = index.artist(entry.subtitle)
-                    val subtitleMod = if (target != null) Modifier.clip(RoundedCornerShape(6.dp)).browseClick { open(target) } else Modifier
+                    val subtitleMod = if (target != null) Modifier.clip(RoundedCornerShape(6.dp)).browseClick { open(target) }.padding(horizontal = 5.dp, vertical = 2.dp) else Modifier
                     Label(entry.subtitle, subtitleMod, 18, color = scheme.onMuted, weight = FontWeight.Normal, lines = 2)
                 }
                 AlbumMetaLine(genre, year, badges, centered = false, scheme = scheme) { badgeSheetOpen = true }
@@ -258,7 +246,7 @@ private fun Browser.ImmersiveAlbumHeader(
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(top = statusTop + 56.dp + 10.dp),
+                .padding(top = statusTop + topBarContentPadding(66.dp)),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             val coverShape = RoundedCornerShape(10.dp)
@@ -383,40 +371,47 @@ private fun AlbumMetaLine(
     scheme: AlbumColorScheme,
     onBadgeClick: () -> Unit,
 ) {
-    val metaColor = scheme.onMuted
-    val parts = buildList {
-        if (genre != null) add(genre)
-        if (year != null) add(year)
-    }
+    val tint = scheme.onMuted
+    val parts = listOfNotNull(genre, year)
     if (parts.isEmpty() && badges.isEmpty()) return
+    val alignment = if (centered) Alignment.CenterHorizontally else Alignment.Start
+    val gap = 3.5.dp
+    @Composable fun Separator() {
+        Box(Modifier.size(2.5.dp).background(tint, CircleShape))
+    }
     FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(5.dp, if (centered) Alignment.CenterHorizontally else Alignment.Start),
-        verticalArrangement = Arrangement.Center,
+        horizontalArrangement = Arrangement.spacedBy(gap, alignment),
+        itemVerticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
         modifier = Modifier.padding(top = 2.dp),
     ) {
-        if (parts.isNotEmpty()) {
-            Label(
-                parts.joinToString(" · "),
-                size = 12,
-                color = metaColor,
-                weight = FontWeight.Normal,
-                align = if (centered) TextAlign.Center else TextAlign.Start,
-                lines = 1,
-            )
+        if (parts.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
+            parts.forEachIndexed { i, value ->
+                if (i > 0) Separator()
+                Label(value, size = 11, color = tint, weight = FontWeight.Medium)
+            }
         }
         badges.forEachIndexed { i, kind ->
-            if (parts.isNotEmpty() || i > 0) {
-                Label("·", size = 12, color = metaColor.copy(alpha = 0.55f))
-            }
-            Box(
-                Modifier.clip(RoundedCornerShape(4.dp)).clickable(role = Role.Button, onClick = onBadgeClick),
-                contentAlignment = Alignment.Center,
-            ) {
-                QualityBadge(
-                    kind,
-                    BadgePlacement.INLINE_PLAYER,
-                    contentColor = metaColor,
-                )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
+                if (parts.isNotEmpty() || i > 0) Separator()
+                Row(
+                    Modifier.clip(RoundedCornerShape(4.dp)).clickable(role = Role.Button, onClick = onBadgeClick)
+                        .semantics { contentDescription = kind.accessibilityText() },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    when (kind) {
+                        QualityBadgeKind.DolbyAtmos, QualityBadgeKind.DolbyAudio -> DolbyBadgeIcon(
+                            atmos = kind == QualityBadgeKind.DolbyAtmos, color = tint, height = 15.dp,
+                            placement = BadgePlacement.ALBUM_HEADER,
+                        )
+                        QualityBadgeKind.Lossless, QualityBadgeKind.HiResLossless -> {
+                            LosslessWaveformIcon(color = tint, placement = BadgePlacement.ALBUM_HEADER)
+                            Label(kind.displayLabel(), size = 11, color = tint, weight = FontWeight.Medium)
+                        }
+                        else -> QualityBadge(kind, BadgePlacement.INLINE_PLAYER, contentColor = tint)
+                    }
+                }
             }
         }
     }
@@ -441,7 +436,7 @@ private fun Browser.AlbumActionButtons(
                 .size(44.dp)
                 .clip(CircleShape)
                 .background(scheme.actionSurface)
-                .clickable(role = Role.Button) { play(tracks.shuffled().first(), tracks.shuffled()) }
+                .clickable(role = Role.Button) { playAll(tracks, shuffled = true) }
                 .semantics { contentDescription = text(Res.string.browse_shuffle) },
             contentAlignment = Alignment.Center,
         ) {
@@ -453,7 +448,7 @@ private fun Browser.AlbumActionButtons(
                 .widthIn(min = 160.dp)
                 .clip(CircleShape)
                 .background(scheme.playContainer)
-                .clickable(role = Role.Button) { play(tracks.first(), tracks) }
+                .clickable(role = Role.Button) { playAll(tracks) }
                 .padding(horizontal = 28.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
@@ -515,57 +510,45 @@ private fun AlbumEditorialNote(
 private fun Browser.AlbumTrackRow(
     track: Track,
     context: List<Track>,
-    number: Int?,
-    subtitle: String,
+    displayTitle: String,
     scheme: AlbumColorScheme,
+    divider: Boolean,
 ) {
     val current = app.current?.ref == track.ref
     val favorite = track.id in library.favorites
     val titleColor = if (current) accent else scheme.onBackground
     val subColor = scheme.onMuted
-    val rowPadding = size.edge
-    val trailingShift = trailingIconShift.coerceAtMost((rowPadding - 2.dp).coerceAtLeast(0.dp))
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .refreshItem(track)
-            .padding(start = rowPadding, end = (rowPadding - trailingShift).coerceAtLeast(0.dp))
-            .clip(RoundedCornerShape(7.dp))
-            .browseClick(text(Res.string.browse_play_track, track.title), { app.menu(track) }) {
-                play(track, context)
-            },
-        verticalAlignment = Alignment.CenterVertically,
+    val numberWidth = 28.dp
+    BrowseRow(
+        modifier = Modifier.refreshItem(track), edge = size.edge,
+        interaction = Modifier.browseClick(text(Res.string.browse_play_track, track.title), { app.menu(track) }) {
+            play(track, context)
+        },
+        minHeight = 54.dp, dividerStart = numberWidth.takeIf { divider }, dividerColor = scheme.divider,
     ) {
-        if (number != null) {
-            Box(Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
-                if (current) Glyph("volume-high", tint = accent, size = 16.dp)
-                else Label(number.toString(), size = 14, color = subColor, weight = FontWeight.Normal, tabular = true)
-            }
+        Box(Modifier.width(numberWidth), contentAlignment = Alignment.CenterStart) {
+            if (current) Glyph("volume-high", tint = accent, size = 16.dp)
+            else Label(track.number.toString(), size = 14, color = subColor, weight = FontWeight.Normal, tabular = true)
         }
-        Column(Modifier.weight(1f)) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 54.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Label(track.title, Modifier.weight(1f, fill = false), 16, titleColor, lines = 2)
-                        if (track.explicit) Label(
-                            text(Res.string.browse_explicit_mark),
-                            Modifier.padding(start = 5.dp).background(subColor, RoundedCornerShape(3.dp))
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                                .semantics { contentDescription = text(Res.string.browse_explicit) },
-                            10,
-                            if (scheme.isDark) Color(0xFF141416) else Color.White,
-                            FontWeight.Bold,
-                        )
-                    }
-                    if (subtitle.isNotBlank()) Label(subtitle, size = 13, color = subColor, lines = 1)
-                }
-                if (favorite) Glyph("star", Modifier.padding(start = 8.dp), 13.dp, accent)
-                if (size.desktop) Label(track.durationLabel(), Modifier.padding(start = 10.dp), 13, subColor, tabular = true)
-                IconAction("ellipsis-vertical", text(Res.string.browse_track_options, track.title), tint = scheme.onMuted, size = 18.dp) {
-                    app.menu(track)
-                }
+        Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Label(displayTitle, Modifier.weight(1f, fill = false), 16, titleColor, lines = 2)
+                if (track.explicit) Label(
+                    text(Res.string.browse_explicit_mark),
+                    Modifier.padding(start = 5.dp).background(subColor, RoundedCornerShape(3.dp))
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                        .semantics { contentDescription = text(Res.string.browse_explicit) },
+                    10,
+                    if (scheme.isDark) Color(0xFF141416) else Color.White,
+                    FontWeight.Bold,
+                )
             }
-            MochiHorizontalDivider(Modifier.padding(end = trailingShift), color = scheme.divider, thickness = Dp.Hairline)
+            if (track.artist.isNotBlank()) Label(track.artist, size = 13, color = subColor, lines = 1)
+        }
+        if (favorite) Glyph("star", Modifier.padding(start = 8.dp), 13.dp, accent)
+        if (size.desktop) Label(track.durationLabel(), Modifier.padding(start = 10.dp), 13, subColor, tabular = true)
+        IconAction("ellipsis-vertical", text(Res.string.browse_track_options, track.title), tint = scheme.onMuted, size = 18.dp) {
+            app.menu(track)
         }
     }
 }
@@ -627,7 +610,7 @@ private fun CatalogBadges(title: String, variants: List<AudioVariant>, credits: 
         modifier = Modifier.padding(top = 4.dp),
     ) {
         badges.forEach { kind ->
-            Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(6.dp)).browseClick { open = true },
+            Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(6.dp)).browseClick { open = true }.padding(horizontal = 5.dp),
                 contentAlignment = Alignment.Center) {
                 QualityBadge(kind, if (credits) BadgePlacement.CREDITS else BadgePlacement.ALBUM_HEADER, contentColor = muted)
             }
@@ -646,7 +629,7 @@ private fun roleLabel(id: String) = when (id) {
     "label" -> text(Res.string.browse_label)
     "bpm" -> text(Res.string.browse_tempo)
     "work" -> text(Res.string.browse_work)
-    "movement" -> text(Res.string.browse_movement)
+    "movement", "movementNumber" -> text(Res.string.browse_movement)
     "originalAlbum" -> text(Res.string.browse_original_album)
     "airtime" -> text(Res.string.browse_airtime)
     "station" -> text(Res.string.browse_station)
@@ -673,24 +656,23 @@ internal fun LazyListScope.credits(b: Browser) = with(b) {
             }
         }
     }
-    song.credits.forEach { (role, name) -> item {
+    val movementNumber = song.credits["movementNumber"]?.toIntOrNull()
+    val credits = if (song.credits["movement"].isNullOrBlank()) song.credits else song.credits - "movementNumber"
+    credits.forEach { (role, value) -> item {
+        val name = if (role == "movement") numberedMovement(movementNumber, value) else value
         val target: (() -> Unit)? = when (role) {
             "label" -> ({ section("label:$name") })
             "originalAlbum" -> ({ app.go(PageId.ALBUM, name) })
             "composer", "lyrics", "arranger", "producer" -> ({ index.artist(name)?.let { open(it) } ?: section("credit:$name") })
             else -> null
         }
-        Column(Modifier.fillMaxWidth().padding(horizontal = size.edge)) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(8.dp))
-                .then(if (target == null) Modifier else Modifier.browseClick(onClick = target))
-                .padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Label(roleLabel(role), size = 14, color = muted)
-                    Label(name, size = 18, weight = FontWeight.Medium, lines = 3)
-                }
-                if (target != null) Arrow()
+        BrowseRow(edge = size.edge, dividerStart = 0.dp,
+            interaction = if (target == null) Modifier else Modifier.browseClick(onClick = target)) {
+            Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
+                Label(roleLabel(role), size = 14, color = muted)
+                Label(name, size = 18, weight = FontWeight.Medium, lines = 3)
             }
-            MochiHorizontalDivider(color = hairline)
+            if (target != null) Arrow()
         }
     } }
     if (song.credits.isEmpty()) item { EmptyPage("reader", text(Res.string.browse_no_credits)) }

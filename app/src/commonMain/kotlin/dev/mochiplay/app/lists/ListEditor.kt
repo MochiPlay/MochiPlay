@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -347,11 +348,15 @@ internal fun EditList(store: AppStore, close: () -> Unit, original: Playlist? = 
     }
 }
 
+private val trackCoverSize = 44.dp
+private val trackGap = 12.dp
+internal val trackTitleInset = trackCoverSize + trackGap
+
 @Composable
 internal fun TrackInfo(track: Track, modifier: Modifier = Modifier, active: Boolean = false) {
     Row(modifier.heightIn(min = 54.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Art(track.cover, Modifier.size(44.dp), 6.dp)
+        horizontalArrangement = Arrangement.spacedBy(trackGap)) {
+        Art(track.cover, Modifier.size(trackCoverSize), 6.dp)
         Column(Modifier.weight(1f)) {
             Label(track.title, color = if (active) accent else LocalContentColor.current, weight = FontWeight.Medium)
             Label(track.artist, size = 14, color = muted)
@@ -375,10 +380,11 @@ internal fun TrackPicker(store: AppStore, close: () -> Unit, list: Playlist? = n
             Label(text(Res.string.lists_no_results), Modifier.fillMaxWidth().padding(vertical = 32.dp),
                 color = muted, align = TextAlign.Center)
         }
-        items(tracks, key = { it.id }) { track ->
+        itemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->
             val allowed = if (list == null) store.can(Action.GROUP_PLAY, track) else store.allowed(Action.ADD_TRACK, list, track)
-            Row(Modifier.fillMaxWidth().heightIn(min = 58.dp), verticalAlignment = Alignment.CenterVertically) {
-                TrackInfo(track, Modifier.weight(1f).browseClick { store.play(track) }, store.current?.id == track.id)
+            BrowseRow(minHeight = 58.dp, interaction = Modifier.browseClick { store.play(track) },
+                dividerStart = trackTitleInset.takeIf { index < tracks.lastIndex }) {
+                TrackInfo(track, Modifier.weight(1f), store.current?.id == track.id)
                 if (allowed) IconAction(if (track.id in selected) "checkmark-circle" else "add-circle",
                     if (track.id in selected) text(Res.string.lists_add_again) else text(Res.string.lists_add_song), tint = accent) {
                     when {
@@ -388,7 +394,6 @@ internal fun TrackPicker(store: AppStore, close: () -> Unit, list: Playlist? = n
                     }
                 }
             }
-            MochiHorizontalDivider(Modifier.padding(start = 56.dp), Dp.Hairline, hairline)
         }
     }
     if (list != null) duplicate?.let { Duplicate(store, list, it, { duplicate = null }) {} }

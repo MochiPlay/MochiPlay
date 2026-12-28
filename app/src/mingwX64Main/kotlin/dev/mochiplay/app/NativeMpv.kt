@@ -57,7 +57,12 @@ internal data class MpvEvent(val type: Int, val reason: Int = 0, val error: Int 
 }
 
 /** One client per active request; scans use a separate muted client with no output devices. */
-internal class NativeMpv(video: Boolean = false, probe: Boolean = false, pcm: PcmWave? = null) : AutoCloseable {
+internal class NativeMpv(
+    video: Boolean = false,
+    probe: Boolean = false,
+    pcm: PcmWave? = null,
+    allowReferences: Boolean = false,
+) : AutoCloseable {
     private val handle = mpv.create() ?: throw MissingMpv()
     private var renderer: COpaquePointer? = null
 
@@ -66,7 +71,7 @@ internal class NativeMpv(video: Boolean = false, probe: Boolean = false, pcm: Pc
             option("config", "no")
             option("terminal", "no")
             option("input-default-bindings", "no")
-            option("access-references", "no")
+            option("access-references", if (allowReferences) "yes" else "no")
             option("autoload-files", "no")
             option("audio-display", "no")
             option("sub-auto", "no")

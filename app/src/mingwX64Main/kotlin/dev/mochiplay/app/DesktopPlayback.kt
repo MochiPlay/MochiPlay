@@ -23,12 +23,11 @@ import kotlin.math.roundToInt
 import kotlin.time.TimeSource
 
 /** Commands are issued by the window thread. Only the playback worker touches the mpv handle. */
-internal class DesktopPlayback(private val scope: CoroutineScope) : PlaybackSession {
+internal class DesktopDeck(private val scope: CoroutineScope) : PlaybackSession {
     private val current = MutableStateFlow(PlaybackState())
     override val state = current.asStateFlow()
     override var onTransport: (Transport) -> Unit = {}
     private val engineLock = Mutex()
-    private val mediaKeys = DesktopSystemControls(this)
     private var playback: Job? = null
     private var active by mutableStateOf<Session?>(null)
 
@@ -61,7 +60,6 @@ internal class DesktopPlayback(private val scope: CoroutineScope) : PlaybackSess
         current.value = initial
         val session = Session(request, initial)
         active = session
-        mediaKeys.attach()
         playback = scope.launch {
             try {
                 val uri = (request.target as? PlayTarget.File)?.uri
@@ -77,7 +75,8 @@ internal class DesktopPlayback(private val scope: CoroutineScope) : PlaybackSess
                         }
                         val pcm = path?.let { readPcmWave(it.toPath()) }
                         val media = pcm?.let { "slice://${it.start}-${it.end}@$path" } ?: path ?: uri
-                        NativeMpv(video = track.video, pcm = pcm).use { player ->
+                        val isLoopback = path == null && loopback.matches(uri)
+                        NativeMpv(video = track.video, pcm = pcm, allowReferences = isLoopback).use { player ->
                             session.playMedia(player, media, initial)
                         }
                     }
@@ -167,7 +166,10 @@ internal class DesktopPlayback(private val scope: CoroutineScope) : PlaybackSess
                 }
                 // A newer command or request can arrive while mpv is reporting the old position.
                 withContext(scope.coroutineContext.minusKey(Job)) {
-                    if (active === this@playMedia && controls.value == desired) current.value = last
+                    val latest = controls.value
+                    if (active === this@playMedia && latest.serial == desired.serial && latest.play == desired.play) {
+                        current.value = last.copy(volume = latest.volume)
+                    }
                 }
                 refresh = false
                 clock = TimeSource.Monotonic.markNow()
@@ -212,7 +214,6 @@ internal class DesktopPlayback(private val scope: CoroutineScope) : PlaybackSess
     override fun stop() {
         playback?.cancel()
         playback = null
-        mediaKeys.detach()
         active = null
         current.value = PlaybackState(volume = current.value.volume)
     }
@@ -223,12 +224,13 @@ internal class DesktopPlayback(private val scope: CoroutineScope) : PlaybackSess
     }
 
     private fun fail(message: String) {
-        mediaKeys.detach()
         current.value = PlaybackState(ref = current.value.ref, volume = current.value.volume, error = message)
     }
 }
 
 private val loopback = Regex("""http://(?:127\.0\.0\.1|localhost|\[::1])(?::\d{1,5})?(?:/[^\s\\\p{Cc}]*)?""", RegexOption.IGNORE_CASE)
+
+internal fun localAudioPath(uri: String) = windowsFilePath(uri)?.toPath()
 
 private class VideoFrames {
     private var size = IntSize.Zero

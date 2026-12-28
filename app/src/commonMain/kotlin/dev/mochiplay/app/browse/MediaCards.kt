@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import ui.feice.mochi.basic.MochiHorizontalDivider
 import ui.feice.mochi.theme.LocalContentColor
 import ui.feice.mochi.theme.MochiTheme
 import androidx.compose.runtime.*
@@ -21,9 +20,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.mochiplay.app.Art
+import dev.mochiplay.app.ArtBitmap
+import dev.mochiplay.app.rememberCoverBitmap
 import dev.mochiplay.app.Glyph
 import dev.mochiplay.app.MusicButton
 import dev.mochiplay.provider.Action
@@ -45,27 +45,37 @@ private fun BoxScope.Scrim() {
 @Composable
 internal fun Browser.Feature(record: Record, image: String?, kicker: String) {
     key(record.pin) {
-        ChoiceContext(recordOptions(record, includeOpen = true)) { FeatureArtwork(record, image, kicker) }
+        val artist = record.kind == Kind.ARTIST
+        val artwork = rememberCoverBitmap(if (artist) record.cover else image ?: record.cover)
+        val secondary = if (artist) rememberCoverBitmap(record.tracks.firstOrNull()?.cover) else null
+        val caption = if (artist) record.subtitle else remember(record.tracks) {
+            record.tracks.asSequence().map { it.artist }.distinct().take(4).joinToString(" · ")
+        }
+        ChoiceContext(recordOptions(record, includeOpen = true)) {
+            FeatureArtwork(record, image, kicker, caption, artwork, secondary)
+        }
     }
 }
 
 @Composable
-private fun Browser.FeatureArtwork(record: Record, image: String?, kicker: String) {
+private fun Browser.FeatureArtwork(
+    record: Record, image: String?, kicker: String, caption: String, artwork: ImageBitmap?, secondary: ImageBitmap?,
+) {
     val artist = record.kind == Kind.ARTIST
     Box(Modifier.fillMaxWidth().refreshItem(record to image).aspectRatio(.75f).clip(featureShape)
         .background(Color(0xFF263449)).browseClick { open(record) }) {
         if (artist) {
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color(0xFF1D2535), Color(0xFF6682A3)))))
             Box(Modifier.fillMaxWidth().aspectRatio(1f).padding(18.dp)) {
-                Art(record.cover, Modifier.align(Alignment.TopCenter).fillMaxWidth(.83f).aspectRatio(1f).clip(CircleShape), 0.dp)
-                Art(record.tracks.firstOrNull()?.cover, Modifier.align(Alignment.BottomEnd).fillMaxWidth(.42f)
+                ArtBitmap(artwork, Modifier.align(Alignment.TopCenter).fillMaxWidth(.83f).aspectRatio(1f).clip(CircleShape), 0.dp)
+                ArtBitmap(secondary, Modifier.align(Alignment.BottomEnd).fillMaxWidth(.42f)
                     .aspectRatio(1f).clip(CircleShape).border(3.dp, Color(0xFF1E2632), CircleShape), 0.dp)
             }
         } else if (image != null) {
-            Art(image, Modifier.matchParentSize(), 0.dp)
+            ArtBitmap(artwork, Modifier.matchParentSize(), 0.dp)
         } else {
             // A square release may contain typography right up to its edges.
-            Art(record.cover, Modifier.fillMaxWidth().aspectRatio(1f), 0.dp)
+            ArtBitmap(artwork, Modifier.fillMaxWidth().aspectRatio(1f), 0.dp)
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(
                 .46f to Color.Transparent, .75f to Color(0xFF202633))))
         }
@@ -74,7 +84,6 @@ private fun Browser.FeatureArtwork(record: Record, image: String?, kicker: Strin
             Label(kicker, size = 13, color = Color.White.copy(alpha = .86f), weight = FontWeight.Medium)
             Spacer(Modifier.height(3.dp))
             Label(record.title, size = 21, color = Color.White, weight = FontWeight.Bold, lines = 2)
-            val caption = if (artist) record.subtitle else record.tracks.map { it.artist }.distinct().take(4).joinToString(" · ")
             if (caption.isNotEmpty()) {
                 Spacer(Modifier.height(4.dp))
                 Label(caption, size = 13, color = Color.White.copy(alpha = .91f), lines = 2)
@@ -129,14 +138,16 @@ internal fun Browser.BroadcastCard(station: Track) {
 @Composable
 internal fun ArtworkTile(
     title: String, subtitle: String, cover: String?, artist: Boolean = false, video: Boolean = false,
-    pin: Boolean = false, landscape: Boolean = video, menu: (() -> Unit)? = null, click: () -> Unit,
+    pin: Boolean = false, landscape: Boolean = video, menu: (() -> Unit)? = null,
+    artwork: ImageBitmap? = rememberCoverBitmap(cover), click: () -> Unit,
 ) {
     val centered = artist || pin
     val align = if (centered) TextAlign.Center else TextAlign.Start
-    Column(Modifier.fillMaxWidth().refreshItem(Triple(title, subtitle, cover)).clip(albumShape).browseClick(menu = menu, onClick = click)) {
+    Column(Modifier.fillMaxWidth().refreshItem(Triple(title, subtitle, cover)).clip(albumShape)
+        .browseClick(menu = menu, onClick = click).padding(5.dp)) {
         Box(Modifier.fillMaxWidth().aspectRatio(if (landscape) 16f / 9 else 1f)
             .clip(if (artist) CircleShape else albumShape)) {
-            Art(cover, Modifier.matchParentSize(), 0.dp)
+            ArtBitmap(artwork, Modifier.matchParentSize(), 0.dp)
             if (video) Box(Modifier.align(Alignment.BottomStart).padding(9.dp).size(32.dp)
                 .background(Color.Black.copy(alpha = .54f), CircleShape), contentAlignment = Alignment.Center) {
                 PlayGlyph(tint = Color.White, size = 18.dp)
@@ -151,8 +162,11 @@ internal fun ArtworkTile(
 @Composable
 internal fun Browser.RecordTile(record: Record, onOpen: () -> Unit = { open(record) }) {
     key(record.pin) {
+        // Mochi composes the tile again in the overlay. Keep one loader even if this cover left the cache.
+        val artwork = rememberCoverBitmap(record.cover)
         ChoiceContext(recordOptions(record, includeOpen = true)) {
-            ArtworkTile(record.title, record.subtitle, record.cover, artist = record.kind == Kind.ARTIST, click = onOpen)
+            ArtworkTile(record.title, record.subtitle, record.cover, artist = record.kind == Kind.ARTIST,
+                artwork = artwork, click = onOpen)
         }
     }
 }
@@ -181,9 +195,10 @@ internal fun Browser.TrackShelf(title: String, tracks: List<Track>, onOpen: (() 
 internal fun Browser.SongShelf(title: String, tracks: List<Track>, rank: Boolean = false, onOpen: (() -> Unit)? = null) {
     val groups = tracks.chunked(4)
     Shelf(title, groups.size, size.songColumn, onOpen) { column ->
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column {
             groups[column].forEachIndexed { i, track ->
-                SongRow(track, tracks, number = if (rank) column * 4 + i + 1 else null, compact = true)
+                SongRow(track, tracks, number = if (rank) column * 4 + i + 1 else null, compact = true,
+                    divider = i < groups[column].lastIndex)
             }
         }
     }
@@ -192,62 +207,63 @@ internal fun Browser.SongShelf(title: String, tracks: List<Track>, rank: Boolean
 @Composable
 internal fun Browser.SongRow(
     track: Track, context: List<Track>, number: Int? = null, album: Boolean = false,
-    compact: Boolean = false, subtitle: String = track.artist, onPlay: (() -> Unit)? = null,
+    compact: Boolean = false, subtitle: String = track.artist, displayTitle: String = track.title,
+    divider: Boolean = true, onPlay: (() -> Unit)? = null,
 ) {
     val current = app.current?.ref == track.ref
     val color = if (current) accent else LocalContentColor.current
     val favorite = track.id in library.favorites
     val extra = size.desktop && !compact && !album && !track.live
-    val rowPadding = if (compact) 0.dp else size.edge
-    val trailingShift = if (compact) 0.dp else trailingIconShift.coerceAtMost((rowPadding - 2.dp).coerceAtLeast(0.dp))
-    Row(Modifier.fillMaxWidth().refreshItem(track).padding(start = rowPadding, end = (rowPadding - trailingShift).coerceAtLeast(0.dp))
-        .clip(RoundedCornerShape(if (compact) 10.dp else 7.dp))
-        .browseClick(text(Res.string.browse_play_track, track.title), { app.menu(track) }) {
+    val coverSize = if (compact) 46.dp else 50.dp
+    val coverGap = if (compact) 10.dp else 12.dp
+    val numberWidth = if (number == null) 0.dp else 32.dp
+    val titleStart = if (album) numberWidth else coverSize + coverGap + numberWidth
+    BrowseRow(
+        modifier = Modifier.refreshItem(track), edge = if (compact) rowInset else size.edge,
+        interaction = Modifier.browseClick(text(Res.string.browse_play_track, track.title), { app.menu(track) }) {
             if (onPlay == null) play(track, context) else onPlay()
-        }
-        .then(if (compact) Modifier.padding(horizontal = 8.dp, vertical = 4.dp) else Modifier),
-        verticalAlignment = Alignment.CenterVertically) {
+        },
+        minHeight = when { album -> 54.dp; compact -> 60.dp; else -> 66.dp },
+        dividerStart = titleStart.takeIf { divider },
+    ) {
         if (!album) {
-            Art(track.cover, Modifier.size(if (compact) 46.dp else 50.dp), 6.dp)
-            Spacer(Modifier.width(11.dp))
+            Art(track.cover, Modifier.size(coverSize), 6.dp)
+            Spacer(Modifier.width(coverGap))
         }
         if (number != null) {
-            Box(Modifier.width(32.dp), contentAlignment = Alignment.CenterStart) {
+            Box(Modifier.width(numberWidth), contentAlignment = Alignment.CenterStart) {
                 if (current) Glyph("volume-high", tint = accent, size = 18.dp)
                 else Label(number.toString(), size = 15, color = if (album) muted else color, weight = FontWeight.Medium, tabular = true)
             }
         }
-        Column(Modifier.weight(1f)) {
-            Row(Modifier.fillMaxWidth().heightIn(min = if (album) 52.dp else 62.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Label(track.title, Modifier.weight(1f, fill = false), if (compact) 15 else 16, color)
-                        if (track.explicit) Label(text(Res.string.browse_explicit_mark), Modifier.padding(start = 4.dp).background(muted, RoundedCornerShape(3.dp))
-                            .padding(horizontal = 4.dp, vertical = 1.dp).semantics { contentDescription = text(Res.string.browse_explicit) }, 10, MochiTheme.colorScheme.surface, FontWeight.Bold)
-                    }
-                    if (subtitle.isNotBlank()) Label(subtitle, size = 14, color = muted, lines = if (compact) 1 else 2)
-                }
-                if (extra && track.album.isNotBlank()) {
-                    val release = index.album(track)
-                    Box(Modifier.weight(.73f).padding(start = 14.dp).then(
-                        if (release == null) Modifier else Modifier.clip(RoundedCornerShape(6.dp)).browseClick { open(release) }.heightIn(min = 48.dp)),
-                        contentAlignment = Alignment.CenterStart) {
-                        Label(track.album, size = 14, color = muted)
-                    }
-                }
-                if (favorite) Glyph("star", Modifier.padding(start = 8.dp).semantics { contentDescription = text(Res.string.browse_favorite) }, 14.dp, accent)
-                if (track.preview) Label(text(Res.string.browse_preview), Modifier.padding(start = 8.dp), size = 12, color = muted)
-                if ((size.desktop && !compact) || track.live) Label(track.durationLabel(), Modifier.padding(start = 10.dp), 13, muted, tabular = true)
-                IconAction("ellipsis-horizontal", text(Res.string.browse_track_options, track.title), tint = color, size = 19.dp) { app.menu(track) }
+        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Label(displayTitle, Modifier.weight(1f, fill = false), if (compact) 15 else 16, color, lines = if (album) 2 else 1)
+                if (track.explicit) Label(text(Res.string.browse_explicit_mark), Modifier.padding(start = 4.dp).background(muted, RoundedCornerShape(3.dp))
+                    .padding(horizontal = 4.dp, vertical = 1.dp).semantics { contentDescription = text(Res.string.browse_explicit) }, 10, MochiTheme.colorScheme.surface, FontWeight.Bold)
             }
-            MochiHorizontalDivider(Modifier.padding(end = trailingShift), color = hairline, thickness = Dp.Hairline)
+            if (subtitle.isNotBlank()) Label(subtitle, size = 14, color = muted, lines = if (compact) 1 else 2)
         }
+        if (extra && track.album.isNotBlank()) {
+            val release = index.album(track)
+            Box(Modifier.weight(.73f).padding(start = 6.dp).then(
+                if (release == null) Modifier else Modifier.clip(RoundedCornerShape(8.dp)).browseClick { open(release) }.heightIn(min = 48.dp))
+                .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.CenterStart) {
+                Label(track.album, size = 14, color = muted)
+            }
+        }
+        if (favorite) Glyph("star", Modifier.padding(start = 8.dp).semantics { contentDescription = text(Res.string.browse_favorite) }, 14.dp, accent)
+        if (track.preview) Label(text(Res.string.browse_preview), Modifier.padding(start = 8.dp), size = 12, color = muted)
+        if ((size.desktop && !compact) || track.live) Label(track.durationLabel(), Modifier.padding(start = 10.dp), 13, muted, tabular = true)
+        IconAction("ellipsis-horizontal", text(Res.string.browse_track_options, track.title), tint = color, size = 19.dp) { app.menu(track) }
     }
 }
 
 internal fun LazyListScope.songRows(browser: Browser, tracks: List<Track>, ranked: Boolean = false) {
-    items(tracks.size) { i -> browser.SongRow(tracks[i], tracks, number = if (ranked) i + 1 else null) }
+    items(tracks.size) { i ->
+        browser.SongRow(tracks[i], tracks, number = if (ranked) i + 1 else null, divider = i < tracks.lastIndex)
+    }
 }
 
 private val swatches = listOf(0xFFBE3652, 0xFF795CCA, 0xFF009180, 0xFFBD7407,

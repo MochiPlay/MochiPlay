@@ -9,8 +9,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.mochiplay.app.DesktopBarHeight
+import dev.mochiplay.app.DesktopBarInset
 import dev.mochiplay.app.LocalWindowChrome
-import dev.mochiplay.app.windowDragArea
+import dev.mochiplay.app.RefreshPageBackdropOnChange
+import dev.mochiplay.app.WindowDragArea
 import ui.feice.mochi.effect.glass.LocalMochiBackdrop
 import ui.feice.mochi.effect.glass.MochiBackdrop
 import ui.feice.mochi.effect.glass.mochiBackdropSource
@@ -54,7 +57,10 @@ internal fun GlassTopBarScaffold(
     val scheme = MochiTheme.colorScheme
     val glassEnabled = MochiTheme.materials.bar != null
     val backdrop: MochiBackdrop? = if (glassEnabled) rememberMochiBarBackdrop(backdropColor ?: scheme.background) else null
+    if (backdrop != null) dev.mochiplay.app.LocalWindowControlPalettes.current?.Page(backdrop)
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    // The album palette can resolve and animate after navigation has settled.
+    RefreshPageBackdropOnChange(backgroundBrush ?: scheme.background)
 
     Box(modifier.fillMaxSize()) {
         val bg = if (backgroundBrush != null) Modifier.background(backgroundBrush) else Modifier.background(scheme.background)
@@ -76,26 +82,28 @@ internal fun GlassTopBarScaffold(
                     .padding(top = statusTop),
             ) {
                 val chrome = LocalWindowChrome.current
+                val rowHeight = if (chrome == null) barHeight else DesktopBarHeight
+                val rowEdge = if (chrome == null) edge else DesktopBarInset
                 if (showTopRow) {
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .height(barHeight)
-                            .padding(horizontal = edge),
+                            .height(rowHeight)
+                            .padding(horizontal = rowEdge),
                     ) {
                         Row(
                             Modifier.fillMaxSize(),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (leading != null) leading()
-                            Spacer(Modifier.weight(1f).fillMaxHeight().windowDragArea())
+                            WindowDragArea(Modifier.weight(1f).fillMaxHeight())
                             trailing()
-                            if (chrome != null) Spacer(Modifier.width(chrome.controlsInset + 20.dp - edge))
+                            if (chrome != null) Spacer(Modifier.width(chrome.controlsInset + 10.dp))
                         }
                     }
                 }
                 if (!showTopRow && floatingBottom == null && chrome != null) {
-                    Spacer(Modifier.fillMaxWidth().height(barHeight).windowDragArea())
+                    WindowDragArea(Modifier.fillMaxWidth().height(rowHeight))
                 }
                 if (floatingBottom != null) {
                     floatingBottom()

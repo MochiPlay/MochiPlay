@@ -6,15 +6,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
 import ui.feice.mochi.theme.LocalContentColor
 import ui.feice.mochi.theme.MochiTheme
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.Dp
 import ui.feice.mochi.basic.MochiBarGroup
 import ui.feice.mochi.basic.MochiBarGroupDropdownItem
 import ui.feice.mochi.basic.MochiBarGroupItem
@@ -22,7 +19,6 @@ import ui.feice.mochi.basic.MochiBarIconButton
 import ui.feice.mochi.basic.MochiBarIconDropdown
 import ui.feice.mochi.basic.MochiButtonDefaults
 import ui.feice.mochi.basic.MochiCheckbox
-import ui.feice.mochi.basic.MochiHorizontalDivider
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -108,7 +104,7 @@ internal fun LazyListScope.libraryPage(b: Browser, ui: LibraryUi) = with(b) {
     item { Spacer(Modifier.height(16.dp)) }
     tiles(pins, size, if (size.desktop) size.columns(127.dp, 3) else 3) { pin -> key(pin) { PinTile(pin, ui.edit) } }
     val visible = ui.sections.filter { ui.edit || it.key !in ui.hidden }
-    tiles(visible, size, if (size.desktop && size.inner >= 700.dp) 2 else 1, spacing = 0.dp) { route ->
+    tiles(visible, size, if (size.desktop && size.inner >= 700.dp) 2 else 1, spacing = 0.dp, edge = size.edge - rowInset) { route ->
         val (title, glyph) = when (route.arg) {
             "library-genres" -> text(Res.string.browse_genres) to "grid"
             "composers" -> text(Res.string.browse_composers) to "person"
@@ -116,14 +112,10 @@ internal fun LazyListScope.libraryPage(b: Browser, ui: LibraryUi) = with(b) {
         }
         if (ui.edit) {
             val checked = route.key !in ui.hidden
-            Column(Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(8.dp))
-                    .toggleable(checked, role = Role.Checkbox) { ui.toggle(route.key) },
-                    verticalAlignment = Alignment.CenterVertically) {
-                    MochiCheckbox(checked, onCheckedChange = null)
-                    Label(title, Modifier.weight(1f).padding(start = 14.dp), size = 18, lines = 2)
-                }
-                MochiHorizontalDivider(color = hairline, thickness = Dp.Hairline)
+            BrowseRow(interaction = Modifier.toggleable(checked, role = Role.Checkbox) { ui.toggle(route.key) },
+                dividerStart = 42.dp) {
+                Box(Modifier.width(28.dp), contentAlignment = Alignment.Center) { MochiCheckbox(checked, onCheckedChange = null) }
+                Label(title, Modifier.weight(1f).padding(start = 14.dp, top = 8.dp, bottom = 8.dp), size = 18, lines = 2)
             }
         } else NavLine(title, glyph) { app.go(route.page, route.arg) }
     }
@@ -183,7 +175,7 @@ internal fun recentLibraryRecords(saved: List<Track>, index: CatalogIndex): List
     }
 }
 
-private fun Browser.pinnedRecord(key: String): Record? {
+internal fun Browser.pinnedRecord(key: String): Record? {
     val arg = key.substringAfter(':')
     return when (key.substringBefore(':')) {
         "list" -> library.lists.firstOrNull { it.id == arg }?.let(index::record)
@@ -221,9 +213,11 @@ private fun Browser.PinTile(key: String, edit: Boolean) {
             add(Choice(text(Res.string.browse_unpin), "remove-circle") { togglePin(key, tracks) })
         }
     }
+    val cover = record?.cover ?: track?.cover
+    val artwork = rememberCoverBitmap(cover)
     Box {
         ChoiceContext(choices) {
-            ArtworkTile(title, "", record?.cover ?: track?.cover, artist = record?.kind == Kind.ARTIST, pin = true) {
+            ArtworkTile(title, "", cover, artist = record?.kind == Kind.ARTIST, pin = true, artwork = artwork) {
                 when {
                     edit -> expanded = true
                     mode == "open" || tracks.isEmpty() -> openPin()

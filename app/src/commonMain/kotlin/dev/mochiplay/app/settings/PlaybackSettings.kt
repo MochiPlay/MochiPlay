@@ -9,9 +9,11 @@ import dev.mochiplay.i18n.*
 import dev.mochiplay.provider.*
 import ui.feice.mochi.list.MochiListLeadingStyle
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import ui.feice.mochi.basic.MochiConfirmationDialog
 import ui.feice.mochi.basic.MochiDialogAction
 import ui.feice.mochi.basic.MochiDialogActionRole
+import ui.feice.mochi.list.MochiListPickerRow
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.MochiListSection
 
@@ -21,7 +23,9 @@ internal fun PlaybackSettings(store: AppStore) {
     val autoplay = store.can(Action.AUTOPLAY)
     val automatic = store.source.capabilities.selection == Selection.AUTOMATIC
     val quality = store.status(Action.QUALITY)
-    if (!timer && !autoplay && !automatic && !quality.visible) return
+    val canCrossfade = store.canCrossfade
+    val canPreload = store.provider.playback != null
+    if (!timer && !autoplay && !automatic && !quality.visible && !canCrossfade && !canPreload) return
     val spatialNote = if (quality.enabled) text(Res.string.settings_spatial_audio_note) else null
     MochiListSection(header = text(Res.string.settings_playback), footer = spatialNote, animateHeight = false) {
         if (timer) {
@@ -38,6 +42,24 @@ internal fun PlaybackSettings(store: AppStore) {
         }
         if (autoplay) IconSettingSwitch(text(Res.string.settings_autoplay), "infinite", Color(0xFFFF2D55), store.autoplay) {
             store.toggleAutoplay()
+        }
+        if (canCrossfade) {
+            IconSettingSwitch(text(Res.string.settings_crossfade), "blend", Color(0xFFAF52DE),
+                store.crossfadeEnabled, store::setCrossfadeEnabled)
+            if (store.crossfadeEnabled) {
+                MochiListPickerRow(
+                    title = text(Res.string.settings_crossfade_duration),
+                    options = (1..12).map { text(Res.string.settings_seconds, it) }.toImmutableList(),
+                    selectedIndex = store.crossfadeSeconds - 1,
+                    onSelect = { store.setCrossfadeSeconds(it + 1) },
+                    leading = { Tile("timer", Color(0xFFAF52DE)) },
+                    leadingStyle = MochiListLeadingStyle.Tile
+                )
+            }
+        }
+        if (canPreload) {
+            IconSettingSwitch(text(Res.string.settings_preload_next), "skip-forward", Color(0xFF30B0C7),
+                store.preloadNext, store::setPreloadNext)
         }
         when {
             automatic -> MochiListRow(text(Res.string.settings_quality), value = text(Res.string.settings_automatic),

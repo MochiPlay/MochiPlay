@@ -233,7 +233,7 @@ fun PlayerScreen(
         canShuffle = store.can(Action.SHUFFLE, track),
         canRepeat = store.can(Action.REPEAT, track),
         canAutoplay = store.can(Action.AUTOPLAY, track),
-        canCrossfade = false,
+        canCrossfade = store.canCrossfade,
         canReorder = store.can(Action.REORDER_QUEUE, track),
         canRemove = canQueue,
         canClear = canQueue,
@@ -241,7 +241,8 @@ fun PlayerScreen(
         hasHistory = store.can(Action.HISTORY) && historyItems.isNotEmpty(),
         shuffleEnabled = store.shuffle,
         repeatMode = store.repeatMode.toRepeatMode(),
-        autoplayEnabled = store.autoplay
+        autoplayEnabled = store.autoplay,
+        crossfadeEnabled = store.crossfadeEnabled
     )
 
     val uiState = NowPlayingUiState(
@@ -309,6 +310,7 @@ fun PlayerScreen(
         onShuffleToggle = { store.toggleShuffle() },
         onRepeatCycle = { store.cycleRepeat() },
         onAutoplayToggle = { store.toggleAutoplay() },
+        onCrossfadeToggle = { store.setCrossfadeEnabled(!store.crossfadeEnabled) },
         onQueueItemClick = { item ->
             item.queueIndex?.let { store.playIndex(it) }
         },
@@ -352,6 +354,7 @@ fun PlayerScreen(
         state = displayed,
         actions = actions,
         modifier = modifier,
+        expanded = store.showPlayer && store.current != null,
         artworkContent = { t, r, immersive, m ->
             // Do not compose overlapping native video surfaces during track changes.
             if (t.video || displayed.track.ref != t.ref) {

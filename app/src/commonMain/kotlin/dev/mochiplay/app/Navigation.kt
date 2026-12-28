@@ -50,15 +50,22 @@ open class Navigation {
     private val stack get() = stacks[tab].orEmpty()
     internal val currentRoute get() = utilityStack.lastOrNull() ?: stack.lastOrNull() ?: Route(tab)
     internal val pageFrame get() = PageFrame(tab, currentRoute, stack.size + utilityStack.size)
-    // A nested album or artist should keep its nearest sidebar destination highlighted.
-    internal val sidebarRoute: Route get() = utilityStack.lastOrNull()?.let {
-        if (it.page == PageId.TERMS) Route(PageId.SETTINGS) else it
-    } ?: stack.lastOrNull {
-        when (it.page) {
-            PageId.SONGS, PageId.ARTISTS, PageId.ALBUMS, PageId.FAVORITES, PageId.PLAYLISTS, PageId.PLAYLIST -> true
-            else -> false
+    // A nested album or artist keeps its nearest visible sidebar ancestor. A playlist
+    // outside the shortcuts still belongs to All Playlists, including after a restore.
+    internal fun sidebarSelection(visible: (Route) -> Boolean): Route {
+        for (route in utilityStack.asReversed()) {
+            val item = if (route.page == PageId.TERMS) Route(PageId.SETTINGS) else route
+            if (visible(item)) return item
         }
-    } ?: Route(tab)
+        for (route in stack.asReversed()) {
+            if (visible(route)) return route
+            if (route.page == PageId.PLAYLIST) {
+                val lists = Route(PageId.PLAYLISTS)
+                if (visible(lists)) return lists
+            }
+        }
+        return Route(tab)
+    }
     val page get() = currentRoute.page
     val arg get() = currentRoute.arg
     private val reselects = mutableStateMapOf<PageId, Int>()
@@ -69,6 +76,29 @@ open class Navigation {
     var showPlayer by mutableStateOf(false)
     var playerMode by mutableStateOf(PlayerMode.ART)
     var selected by mutableStateOf<Track?>(null)
+    // Desktop links name a destination, not a tab to resume. Install its breadcrumb
+    // in one change so an old/restored detail never flashes or becomes the parent.
+    internal fun openDesktopDestination(target: Route) {
+        val page = target.page
+        if (page.isUtilityPage) return go(page, target.arg)
+
+        val root = if (page <= PageId.SEARCH) page else PageId.LIBRARY
+        val path = when (page) {
+            root -> emptyList()
+            PageId.PLAYLIST -> listOf(Route(PageId.PLAYLISTS), target)
+            else -> listOf(target)
+        }
+        if (tab == root && stack == path && utilityStack.isEmpty()) {
+            reselects[page] = reselectSerial(page) + 1
+        }
+        dialog = null
+        showPlayer = false
+        utilityStack.clear()
+        if (path.isEmpty()) stacks.remove(root) else stacks[root] = path
+        tab = root
+        onRouteChanged?.invoke()
+    }
+
     fun go(page: PageId, arg: String = "") {
         dialog = null
         showPlayer = false

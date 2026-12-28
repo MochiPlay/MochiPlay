@@ -123,9 +123,14 @@ private fun Modifier.blockInput() = clearAndSetSemantics { }.pointerInput(Unit) 
 }
 
 @Composable
-internal fun PlayerBarHost(store: AppStore, motion: PlayerMotion, wide: Boolean, modifier: Modifier) {
+internal fun PlayerBarHost(store: AppStore, motion: PlayerMotion, wide: Boolean, modifier: Modifier, persistent: Boolean = false) {
     val reduced = mochiReduceMotion()
     val current = store.current
+    if (persistent && current == null) {
+        // Leave the exit snapshot behind when the desktop queue is cleared.
+        DesktopBar(store, modifier)
+        return
+    }
     AnimatedVisibility(
         visible = current != null || motion.sheetPresent,
         modifier = modifier,

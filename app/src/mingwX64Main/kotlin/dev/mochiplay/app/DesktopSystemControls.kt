@@ -13,7 +13,9 @@ internal class DesktopSystemControls(private val player: PlaybackSession) {
     private var window: HWND? = null
     private var reference: StableRef<DesktopSystemControls>? = null
 
-    fun attach() {
+    fun update(state: dev.mochiplay.provider.PlaybackState) = Unit
+
+    fun attach(item: dev.mochiplay.provider.Track) {
         if (window != null) return
         val hwnd = GetActiveWindow() ?: return
         val ref = StableRef.create(this)

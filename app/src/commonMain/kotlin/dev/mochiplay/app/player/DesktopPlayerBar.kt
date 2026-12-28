@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -117,6 +118,10 @@ fun DesktopPlayerBar(
                     .pointerInput(Unit) { detectTapGestures { } }
                     .padding(horizontal = 12.dp)
             ) {
+                if (track == null) {
+                    EmptyDesktopControls(colors, highContrast)
+                    return@BoxWithConstraints
+                }
                 val sectionGap = when {
                     maxWidth >= 720.dp -> 16.dp
                     maxWidth >= 480.dp -> 10.dp
@@ -167,69 +172,50 @@ fun DesktopPlayerBar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(if (showExpandButton) 8.dp else 6.dp)
                     ) {
-                        if (track != null) {
-                            TrackTransition(track, reduceMotion, Modifier.weight(1f)
-                                .clickable(role = Role.Button, onClick = onExpand)
-                                .semantics { contentDescription = text(Res.string.player_expand) }) { item ->
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(if (showExpandButton) 8.dp else 6.dp)) {
-                                    artworkContent(item, coverRadius, Modifier.size(coverSize).clip(RoundedCornerShape(coverRadius)))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            text = item.title,
-                                            color = primaryColor,
-                                            style = MochiTheme.textStyles.subhead.copy(
-                                                fontSize = 13.5.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold
-                                            ),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = item.artist,
-                                            color = mutedColor,
-                                            style = MochiTheme.textStyles.footnote.copy(fontSize = 12.sp, lineHeight = 16.sp),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
+                        TrackTransition(track, reduceMotion, Modifier.weight(1f)
+                            .clickable(role = Role.Button, onClick = onExpand)
+                            .semantics { contentDescription = text(Res.string.player_expand) }) { item ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(if (showExpandButton) 8.dp else 6.dp)) {
+                                artworkContent(item, coverRadius, Modifier.size(coverSize).clip(RoundedCornerShape(coverRadius)))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.title,
+                                        color = primaryColor,
+                                        style = MochiTheme.textStyles.subhead.copy(
+                                            fontSize = 13.5.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = item.artist,
+                                        color = mutedColor,
+                                        style = MochiTheme.textStyles.footnote.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
-                            if (showFavorite && onToggleFavorite != null) {
-                                FavoriteStarButton(
-                                    isFavorite = isFavorite,
-                                    onClick = onToggleFavorite,
-                                    color = if (isFavorite) accentBlue else mutedColor,
-                                    size = 18.dp,
-                                    buttonSize = sideButtonSize,
-                                    reduceMotion = reduceMotion
-                                )
-                            }
-                            if (showMoreInline && onMoreClick != null) {
-                                DesktopBarIconButton(
-                                    size = sideButtonSize,
-                                    contentDescription = text(Res.string.player_more_actions),
-                                    onClick = onMoreClick
-                                ) {
-                                    MoreDotsIcon(color = mutedColor, size = 18.dp)
-                                }
-                            }
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .size(coverSize)
-                                    .clip(RoundedCornerShape(coverRadius))
-                                    .background(colors.track),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                MusicNotePlaceholderIcon(color = mutedColor.copy(alpha = 0.6f), size = 22.dp)
-                            }
-                            Text(
-                                text = text(Res.string.player_not_playing),
-                                color = mutedColor,
-                                style = MochiTheme.textStyles.footnote,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        }
+                        if (showFavorite && onToggleFavorite != null) {
+                            FavoriteStarButton(
+                                isFavorite = isFavorite,
+                                onClick = onToggleFavorite,
+                                color = if (isFavorite) accentBlue else mutedColor,
+                                size = 18.dp,
+                                buttonSize = sideButtonSize,
+                                reduceMotion = reduceMotion
                             )
+                        }
+                        if (showMoreInline && onMoreClick != null) {
+                            DesktopBarIconButton(
+                                size = sideButtonSize,
+                                contentDescription = text(Res.string.player_more_actions),
+                                onClick = onMoreClick
+                            ) {
+                                MoreDotsIcon(color = mutedColor, size = 18.dp)
+                            }
                         }
                     }
 
@@ -262,41 +248,40 @@ fun DesktopPlayerBar(
                             } else if (showSecondaryTransport) Spacer(Modifier.width(transportButtonSize))
                             DesktopBarIconButton(
                                 size = transportButtonSize,
-                                enabled = track != null && !isLive,
+                                enabled = !isLive,
                                 contentDescription = text(Res.string.player_previous),
                                 onClick = onPrevious
                             ) {
                                 PreviousSolidIcon(
-                                    color = primaryColor.copy(alpha = if (track != null && !isLive) 1f else 0.30f),
+                                    color = primaryColor.copy(alpha = if (!isLive) 1f else 0.30f),
                                     size = 19.dp
                                 )
                             }
                             DesktopBarIconButton(
                                 size = transportButtonSize,
-                                enabled = track != null,
                                 contentDescription = if (playing) text(Res.string.player_pause) else text(Res.string.player_play),
                                 onClick = onPlayPause
                             ) {
                                 if (playing) {
                                     PauseSolidIcon(
-                                        color = primaryColor.copy(alpha = if (track != null) 1f else 0.30f),
+                                        color = primaryColor,
                                         size = 22.dp
                                     )
                                 } else {
                                     PlaySolidIcon(
-                                        color = primaryColor.copy(alpha = if (track != null) 1f else 0.30f),
+                                        color = primaryColor,
                                         size = 22.dp
                                     )
                                 }
                             }
                             DesktopBarIconButton(
                                 size = transportButtonSize,
-                                enabled = track != null && !isLive,
+                                enabled = !isLive,
                                 contentDescription = text(Res.string.player_next),
                                 onClick = onNext
                             ) {
                                 NextSolidIcon(
-                                    color = primaryColor.copy(alpha = if (track != null && !isLive) 1f else 0.30f),
+                                    color = primaryColor.copy(alpha = if (!isLive) 1f else 0.30f),
                                     size = 19.dp
                                 )
                             }
@@ -326,7 +311,7 @@ fun DesktopPlayerBar(
                             positionMs = positionMs,
                             durationMs = durationMs,
                             onSeek = onSeek,
-                            enabled = track != null && canSeek,
+                            enabled = canSeek,
                             isLive = isLive,
                             buffering = buffering,
                             reduceMotion = reduceMotion,
@@ -357,7 +342,7 @@ fun DesktopPlayerBar(
                             },
                             trailing = {
                                 Text(
-                                    text = if (isLive || track == null) "" else playerTimestamp(positionMs, { previewMs }, durationMs),
+                                    text = if (isLive) "" else playerTimestamp(positionMs, { previewMs }, durationMs),
                                     style = timeStyle,
                                     maxLines = 1,
                                     softWrap = false
@@ -384,7 +369,7 @@ fun DesktopPlayerBar(
                         DesktopBarIconButton(
                             size = sideButtonSize,
                             active = lyricsOpen,
-                            enabled = canLyrics && track != null,
+                            enabled = canLyrics,
                             accentColor = accentBlue,
                             contentDescription = if (lyricsOpen) text(Res.string.player_lyrics_panel_hide) else text(Res.string.player_lyrics_panel_show),
                             onClick = onToggleLyrics
@@ -392,7 +377,7 @@ fun DesktopPlayerBar(
                             LyricsBubbleIcon(
                                 filled = false,
                                 color = when {
-                                    !canLyrics || track == null -> mutedColor.copy(alpha = 0.35f)
+                                    !canLyrics -> mutedColor.copy(alpha = 0.35f)
                                     lyricsOpen -> accentBlue
                                     else -> mutedColor
                                 },
@@ -451,12 +436,11 @@ fun DesktopPlayerBar(
                         if (showExpandButton) {
                             DesktopBarIconButton(
                                 size = sideButtonSize,
-                                enabled = track != null,
                                 contentDescription = text(Res.string.player_fullscreen),
                                 onClick = onExpand
                             ) {
                                 ExpandIcon(
-                                    color = if (track != null) mutedColor else mutedColor.copy(alpha = 0.35f),
+                                    color = mutedColor,
                                     size = 18.dp
                                 )
                             }
@@ -464,6 +448,31 @@ fun DesktopPlayerBar(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun EmptyDesktopControls(colors: PlayerBarColors, highContrast: Boolean) {
+    val disabled = colors.primary.copy(alpha = if (highContrast) .55f else .32f)
+    Row(
+        Modifier.fillMaxSize().padding(horizontal = 12.dp)
+            .semantics { contentDescription = text(Res.string.player_not_playing) },
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(Modifier.width(120.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            PreviousSolidIcon(color = disabled, size = 19.dp)
+            PlaySolidIcon(color = disabled, size = 22.dp)
+            NextSolidIcon(color = disabled, size = 19.dp)
+        }
+        MusicNotePlaceholderIcon(color = colors.secondary, size = 26.dp)
+        Row(Modifier.width(120.dp), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically) {
+            LyricsBubbleIcon(filled = false, color = disabled, size = 19.dp)
+            QueueIcon(color = disabled, size = 19.dp)
+            ExpandIcon(color = disabled, size = 18.dp)
         }
     }
 }

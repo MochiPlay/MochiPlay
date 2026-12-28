@@ -58,8 +58,15 @@ kotlin {
             dependencies {
                 implementation("androidx.activity:activity-compose:1.13.1")
                 implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
-                for (lib in listOf("exoplayer", "session", "ui")) implementation("androidx.media3:media3-$lib:1.11.2")
+                for (lib in listOf("exoplayer", "exoplayer-hls", "session", "ui")) implementation("androidx.media3:media3-$lib:1.11.2")
             }
+        }
+        for (target in listOf("desktopMain", "mingwX64Main")) {
+            named(target) { kotlin.srcDir("src/desktopSharedMain/kotlin") }
+        }
+        named("desktopTest") {
+            kotlin.srcDir("src/desktopChecks/kotlin")
+            dependencies { implementation(kotlin("test")) }
         }
         named("desktopMain") {
             kotlin.srcDir("src/jvmMain/kotlin")

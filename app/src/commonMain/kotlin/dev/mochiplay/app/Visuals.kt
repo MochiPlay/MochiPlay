@@ -52,7 +52,11 @@ fun rememberCoverBitmap(path: String?): ImageBitmap? {
 
 @Composable
 fun Art(path: String?, modifier: Modifier = Modifier, radius: Dp = 8.dp) {
-    val image = rememberCoverBitmap(path)
+    ArtBitmap(rememberCoverBitmap(path), modifier, radius)
+}
+
+@Composable
+internal fun ArtBitmap(image: ImageBitmap?, modifier: Modifier, radius: Dp) {
     val shape = RoundedCornerShape(radius)
     if (image == null) Box(modifier.clip(shape).background(MochiTheme.colorScheme.surfaceVariant),contentAlignment = Alignment.Center) {
         Glyph("musical-notes", tint = MochiTheme.colorScheme.onSurfaceVariant.copy(.45f))
